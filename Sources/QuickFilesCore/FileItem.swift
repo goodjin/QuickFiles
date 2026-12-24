@@ -54,11 +54,11 @@ public struct FileItem: Equatable {
     }
 }
 
-public enum SortKey: String {
+public enum SortKey: String, Codable {
     case name, modified, size, kind
 }
 
-public struct SortOrder: Equatable {
+public struct SortOrder: Codable, Equatable {
     public var key: SortKey
     public var ascending: Bool
 
