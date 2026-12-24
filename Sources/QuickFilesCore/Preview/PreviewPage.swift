@@ -7,8 +7,16 @@ public enum PreviewPage {
     public static let scheme = "quickfiles-preview"
 
     /// Nothing may run or be fetched from the network just because a file was selected.
+    /// The sandbox also keeps XSLT in a page from reading other files.
     public static let securityPolicy =
-        "default-src \(scheme): data: blob:; style-src \(scheme): data: 'unsafe-inline'; script-src 'none'; form-action 'none'"
+        "default-src \(scheme): data: blob:; style-src \(scheme): data: 'unsafe-inline'; script-src 'none'; form-action 'none'; sandbox allow-popups allow-top-navigation-by-user-activation"
+
+    /// Blocks what the policy does not cover: `preconnect` and `dns-prefetch` links reach the network despite it.
+    public static let contentRules = """
+        [{"trigger": {"url-filter": ".*"}, "action": {"type": "block"}},
+         {"trigger": {"url-filter": "^\(scheme):"}, "action": {"type": "ignore-previous-rules"}},
+         {"trigger": {"url-filter": "^data:"}, "action": {"type": "ignore-previous-rules"}}]
+        """
 
     private static let maxResourceSize = 64 << 20
 

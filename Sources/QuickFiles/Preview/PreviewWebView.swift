@@ -14,11 +14,21 @@ final class PreviewWebView: WKWebView, WKNavigationDelegate {
         navigationDelegate = self
         allowsMagnification = true
         underPageBackgroundColor = .textBackgroundColor
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "preview", encodedContentRuleList: PreviewPage.contentRules
+        ) { [weak self] rules, _ in
+            guard let self, let rules else { return }
+            self.configuration.userContentController.add(rules)
+            self.isGuarded = true
+            if let page = self.page { self.load(page) }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     private var page: URL?
+    /// Nothing is loaded before the network is blocked.
+    private var isGuarded = false
 
     func show(_ file: URL, as format: PreviewFormat) {
         let address = PreviewPage.address(of: file, as: format)
@@ -28,6 +38,10 @@ final class PreviewWebView: WKWebView, WKNavigationDelegate {
             return
         }
         page = address
+        if isGuarded { load(address) }
+    }
+
+    private func load(_ address: URL) {
         load(URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData))
     }
 
