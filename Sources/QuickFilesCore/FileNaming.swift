@@ -1,0 +1,53 @@
+import Foundation
+
+public enum FileNaming {
+    public enum Problem: LocalizedError, Equatable {
+        case empty, reserved, illegalCharacter, tooLong
+
+        public var errorDescription: String? {
+            switch self {
+            case .empty: return "名称不能为空。"
+            case .reserved: return "名称不能是“.”或“..”。"
+            case .illegalCharacter: return "名称不能包含“/”或“:”。"
+            case .tooLong: return "名称太长。"
+            }
+        }
+    }
+
+    public static func validate(_ name: String) throws {
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw Problem.empty }
+        if name == "." || name == ".." { throw Problem.reserved }
+        if name.contains("/") || name.contains(":") || name.contains("\0") { throw Problem.illegalCharacter }
+        if name.utf8.count > 255 { throw Problem.tooLong }
+    }
+
+    /// Splits "a.txt" into ("a", "txt"). Folders and dotfiles keep their whole name as the stem.
+    public static func split(_ name: String, isFolder: Bool) -> (stem: String, ext: String) {
+        let ext = (name as NSString).pathExtension
+        guard !isFolder, !ext.isEmpty else { return (name, "") }
+        return ((name as NSString).deletingPathExtension, ext)
+    }
+
+    /// "a.txt", then "a 2.txt", "a 3.txt"…
+    public static func available(_ name: String, in folder: URL, isFolder: Bool) -> URL {
+        let (stem, ext) = split(name, isFolder: isFolder)
+        return firstFree(in: folder, ext: ext) { $0 == 1 ? stem : "\(stem) \($0)" }
+    }
+
+    /// "a.txt" becomes "a 副本.txt", then "a 副本 2.txt"… Copying a copy continues its numbering.
+    public static func duplicate(_ name: String, in folder: URL, isFolder: Bool) -> URL {
+        let (stem, ext) = split(name, isFolder: isFolder)
+        let base = stem.replacingOccurrences(of: " 副本( \\d+)?$", with: "", options: .regularExpression)
+        return firstFree(in: folder, ext: ext) { $0 == 1 ? "\(base) 副本" : "\(base) 副本 \($0)" }
+    }
+
+    private static func firstFree(in folder: URL, ext: String, stem: (Int) -> String) -> URL {
+        var index = 1
+        while true {
+            let name = ext.isEmpty ? stem(index) : "\(stem(index)).\(ext)"
+            let url = folder.appendingPathComponent(name)
+            if !FileSystem.exists(url) { return url }
+            index += 1
+        }
+    }
+}
