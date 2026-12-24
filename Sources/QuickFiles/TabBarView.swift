@@ -31,6 +31,7 @@ final class TabBarView: NSView {
         scroll.horizontalScrollElasticity = .none
         scroll.verticalScrollElasticity = .none
         scroll.automaticallyAdjustsContentInsets = false
+        scroll.registerForDraggedTypes([.fileURL])
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = stack
         let clip = scroll.contentView
@@ -92,10 +93,27 @@ final class TabBarView: NSView {
 /// Scrolls sideways with a plain mouse wheel too.
 private final class TabScrollView: NSScrollView {
     override func scrollWheel(with event: NSEvent) {
-        guard event.scrollingDeltaX == 0, event.scrollingDeltaY != 0, let documentView else { return super.scrollWheel(with: event) }
-        let step = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 16)
+        guard event.scrollingDeltaX == 0, event.scrollingDeltaY != 0 else { return super.scrollWheel(with: event) }
+        scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 16))
+    }
+
+    // Between two tabs the drag is over the row itself; without this, scrolling would stall there.
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation { draggingUpdated(info) }
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+        scrollForDrag(at: info.draggingLocation)
+        return []
+    }
+
+    /// Brings tabs out of sight into reach while files are held near either end.
+    func scrollForDrag(at locationInWindow: NSPoint) {
+        let x = convert(locationInWindow, from: nil).x
+        if x < 28 { scroll(by: -12) } else if x > bounds.width - 28 { scroll(by: 12) }
+    }
+
+    private func scroll(by step: CGFloat) {
+        guard let documentView else { return }
         let limit = max(0, documentView.frame.width - contentView.bounds.width)
-        contentView.scroll(to: NSPoint(x: min(max(contentView.bounds.minX - step, 0), limit), y: 0))
+        contentView.scroll(to: NSPoint(x: min(max(contentView.bounds.minX + step, 0), limit), y: 0))
         reflectScrolledClipView(contentView)
     }
 }
@@ -202,6 +220,7 @@ private final class TabItemView: FillView {
     }
 
     override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+        (enclosingScrollView as? TabScrollView)?.scrollForDrag(at: info.draggingLocation)
         let kind = FileDrop.kind(of: info, into: folder)
         if isDropTarget != (kind != nil) { isDropTarget = kind != nil }
         return kind?.dragOperation ?? []
