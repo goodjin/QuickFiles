@@ -91,6 +91,54 @@ final class BrowsingTests: FolderTestCase {
         XCTAssertEqual(suggest("proj", known: [URL(fileURLWithPath: "/x/Projects")]), ["Projects"])
     }
 
+    func testHistorySkipsDeletedFolders() {
+        let a = URL(fileURLWithPath: "/a"), b = URL(fileURLWithPath: "/a/b"), c = URL(fileURLWithPath: "/c")
+        let exists: (URL) -> Bool = { $0 != b }
+        var history = NavigationHistory(a)
+        history.visit(b); history.visit(c)
+        history.goBack(where: exists)
+        XCTAssertEqual(history.current, a)
+        XCTAssertFalse(history.canGoBack)
+        history.goForward(where: exists)
+        XCTAssertEqual(history.current, c)
+
+        history = NavigationHistory(c)
+        history.visit(a); history.visit(b)
+        history.replaceCurrent(with: a)
+        history.goBack(where: exists)
+        XCTAssertEqual(history.current, c)
+        history.goForward(where: exists)
+        XCTAssertEqual(history.current, a)
+        XCTAssertFalse(history.canGoForward)
+    }
+
+    func testTypedPathsUseNamesOnDisk() throws {
+        let docs = try folder("My Docs"), home = FileSystem.withNamesOnDisk(root)
+        func go(_ text: String) -> String? { PathJump.destination(for: text, relativeTo: home, home: home).map(path) }
+        let expected = home.appendingPathComponent("My Docs").path
+        XCTAssertEqual(go(docs.path.replacingOccurrences(of: " ", with: "\\ ")), expected)
+        try XCTSkipUnless(FileSystem.isDirectory(home.appendingPathComponent("my docs")), "case-sensitive disk")
+        XCTAssertEqual(go("~/my docs"), expected)
+        try folder("My Docs/sub")
+        let suggested = PathJump.suggestions(for: "~/my docs/s", relativeTo: home, home: home, known: [])
+        XCTAssertEqual(suggested.map(\.path), [expected + "/sub"])
+    }
+
+    func testPinyin() throws {
+        try folder("work/项目资料"); try folder("work/旅行"); try folder("work/2024年报"); try folder("work/xmas")
+        func suggest(_ text: String) -> [String] {
+            PathJump.suggestions(for: text, relativeTo: root.appendingPathComponent("work"), home: root, known: []).map(\.lastPathComponent)
+        }
+        XCTAssertEqual(suggest("xiangmu"), ["项目资料"])
+        XCTAssertEqual(suggest("xm"), ["xmas", "项目资料"])
+        XCTAssertEqual(suggest("ziliao"), ["项目资料"])
+        XCTAssertEqual(suggest("lvx"), ["旅行"])
+        XCTAssertEqual(suggest("nianbao"), ["2024年报"])
+        XCTAssertTrue(Pinyin.hasPrefix("项目资料", "xiang"))
+        XCTAssertTrue(Pinyin.hasPrefix("项目资料", "项"))
+        XCTAssertFalse(Pinyin.hasPrefix("项目资料", "ziliao"))
+    }
+
     func testUndoHistory() {
         var history = UndoHistory()
         let change = FileChange.created(URL(fileURLWithPath: "/a"))
