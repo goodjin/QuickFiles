@@ -1,3 +1,4 @@
+import CoreServices
 import XCTest
 @testable import QuickFilesCore
 
@@ -45,6 +46,15 @@ final class FolderWatcherTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         try changes(expected: false) { try append(to: "sub/b.txt") }
     }
+
+    func testRefreshesWhenEventsWereDropped() {
+        var changes = 0
+        let listener = FolderWatcher.Listener(prefix: "/folder/") { changes += 1 }
+        listener.receive(["/folder", "/folder/sub/b.txt"], flags: [0, 0])
+        XCTAssertEqual(changes, 0)
+        listener.receive(["/folder"], flags: [FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs)])
+        XCTAssertEqual(changes, 1)
+    }
 }
 
 final class AccessProblemTests: XCTestCase {
@@ -63,6 +73,16 @@ final class AccessProblemTests: XCTestCase {
         XCTAssertEqual(problem("/Users/someone/Library/Mail"), .fullDiskAccess)
         XCTAssertEqual(problem("/Users/someone/Desktop/locked", EACCES), .ownership)
         XCTAssertNil(AccessProblem(CocoaError(.fileReadNoSuchFile), folder: home, home: home))
+    }
+
+    func testFollowsLinkToProtectedFolder() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let desktop = base.appendingPathComponent("home/Desktop"), link = base.appendingPathComponent("链接")
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: desktop)
+        let error = CocoaError(.fileReadNoPermission)
+        XCTAssertEqual(AccessProblem(error, folder: link, home: base.appendingPathComponent("home")), .filesAndFolders)
     }
 
     func testFolderClosedByItsOwnPermissions() throws {
