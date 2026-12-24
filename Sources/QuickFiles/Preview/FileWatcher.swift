@@ -1,6 +1,6 @@
 import Foundation
 
-/// Reports when entries of one folder are added, removed or renamed, or when one file is written to.
+/// Reports when one file is written to, replaced or removed.
 final class FileWatcher {
     private let source: DispatchSourceFileSystemObject
 
