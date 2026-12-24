@@ -59,6 +59,7 @@ enum MainMenu {
         let menu = NSMenu(title: "编辑")
         menu.add("撤销", #selector(BrowserWindow.undo(_:)), "z")
         menu.add("重做", #selector(BrowserWindow.redo(_:)), "z", [.command, .shift])
+        menu.add("取消正在进行的文件操作", #selector(Window.cancelFileOperation(_:)), ".")
         menu.addItem(.separator())
         menu.add("剪切", #selector(NSText.cut(_:)), "x")
         menu.add("拷贝", #selector(NSText.copy(_:)), "c")
