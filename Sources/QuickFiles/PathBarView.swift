@@ -96,6 +96,10 @@ final class PathBarView: NSView, NSTextFieldDelegate {
 
     @objc func edit() {
         onFocus()
+        // An open preview would keep the keyboard.
+        window?.makeKey()
+        // Focusing the field again would end editing, which closes it.
+        if let editor = field.currentEditor() { return editor.selectAll(nil) }
         field.stringValue = folder.path
         field.isHidden = false
         segments.isHidden = true
