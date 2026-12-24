@@ -5,9 +5,15 @@ struct FileCopier {
     let cancellation: CancellationFlag
     var progress: (Double) -> Void = { _ in }
 
+    /// A finished copy, and what the original looked like when it was made.
+    struct Staged {
+        let url: URL
+        let original: Snapshot
+    }
+
     /// Copies `source` under a hidden name next to `target` and returns that hidden copy.
     /// On failure or cancellation nothing is left behind.
-    func stage(_ source: URL, for target: URL, verify: Bool) throws -> URL {
+    func stage(_ source: URL, for target: URL, verify: Bool) throws -> Staged {
         let before = try snapshot(source)
         let staged = Self.hiddenSibling(of: target)
         do {
@@ -17,15 +23,50 @@ struct FileCopier {
                 for (path, entry) in before where entry.isRegular {
                     guard Self.status(staged, path)?.st_size == entry.size else { throw FileOperationError.incompleteCopy }
                 }
-                // The original is about to be deleted, so the copy has to be on the disk and not just in memory.
-                sync_volume_np(staged.deletingLastPathComponent().path, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT)
             }
             if cancellation.isCancelled { throw FileOperationError.cancelled }
-            return staged
+            return Staged(url: staged, original: before)
         } catch {
             try? Self.remove(staged)
             throw error
         }
+    }
+
+    /// Makes sure `url` and its name are on the disk and not just in memory.
+    static func flush(_ url: URL) throws {
+        let folder = url.deletingLastPathComponent().path
+        let code = sync_volume_np(folder, SYNC_VOLUME_FULLSYNC | SYNC_VOLUME_WAIT)
+        if code == 0 { return }
+        // Some network and foreign disks cannot flush as a whole, so each item is flushed instead.
+        guard [ENOTSUP, ENOTTY, EINVAL, ENOSYS, EPERM, EACCES].contains(code) else {
+            throw FileOperationError.system(code, url.lastPathComponent)
+        }
+        try flushEachItem(url)
+    }
+
+    static func flushEachItem(_ url: URL) throws {
+        try flushOne(url.path)
+        if FileSystem.isRealDirectory(url) {
+            for case let path as String in FileManager.default.enumerator(atPath: url.path) ?? .init() {
+                try flushOne(url.path + "/" + path)
+            }
+        }
+        try flushOne(url.deletingLastPathComponent().path)
+    }
+
+    private static func flushOne(_ path: String) throws {
+        let name = (path as NSString).lastPathComponent
+        var info = stat()
+        guard lstat(path, &info) == 0 else { throw FileOperationError.system(errno, name) }
+        let isFolder = info.st_mode & S_IFMT == S_IFDIR
+        guard isFolder || info.st_mode & S_IFMT == S_IFREG else { return }
+        let file = open(path, O_RDONLY | O_NOFOLLOW)
+        guard file >= 0 else { throw FileOperationError.system(errno, name) }
+        defer { close(file) }
+        if fcntl(file, F_FULLFSYNC) == 0 || fsync(file) == 0 { return }
+        // Not every disk format can flush a folder.
+        if isFolder, [ENOTSUP, ENOTTY, EINVAL].contains(errno) { return }
+        throw FileOperationError.system(errno, name)
     }
 
     /// Deletes something for good, including locked and read-only items inside it.
@@ -58,7 +99,9 @@ struct FileCopier {
 
     // MARK: Comparing
 
-    private struct Entry: Equatable {
+    typealias Snapshot = [String: Entry]
+
+    struct Entry: Equatable {
         let isRegular: Bool
         let size: Int64
         let seconds: Int
@@ -66,8 +109,8 @@ struct FileCopier {
     }
 
     /// Everything in `root` by relative path. Folder dates are left out because browsing can change them.
-    private func snapshot(_ root: URL) throws -> [String: Entry] {
-        var entries: [String: Entry] = [:]
+    func snapshot(_ root: URL) throws -> Snapshot {
+        var entries: Snapshot = [:]
         func add(_ path: String) throws {
             if cancellation.isCancelled { throw FileOperationError.cancelled }
             guard let info = Self.status(root, path) else { return }

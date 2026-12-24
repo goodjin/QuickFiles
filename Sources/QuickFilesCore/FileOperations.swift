@@ -96,6 +96,7 @@ public final class FileOperations {
     public typealias Progress = (_ done: Int, _ total: Int, _ name: String, _ fraction: Double) -> Void
 
     private let trash: (URL) throws -> URL
+    private let flush: (URL) throws -> Void
 
     public convenience init() {
         self.init(trash: { url in
@@ -109,8 +110,9 @@ public final class FileOperations {
         })
     }
 
-    init(trash: @escaping (URL) throws -> URL) {
+    init(trash: @escaping (URL) throws -> URL, flush: @escaping (URL) throws -> Void = FileCopier.flush) {
         self.trash = trash
+        self.flush = flush
     }
 
     // MARK: Creating and renaming
@@ -163,7 +165,7 @@ public final class FileOperations {
     ) -> OperationResult {
         var result = OperationResult()
         let confirmed = Set(confirmed)
-        let sourceFolders = Set(sources.map { $0.deletingLastPathComponent() })
+        let sourceFolders = Set(sources.map { $0.deletingLastPathComponent().resolvingSymlinksInPath() })
         var placed: Set<FileSystem.Identity> = []
         for (index, source) in sources.enumerated() {
             if cancellation.isCancelled { break }
@@ -178,7 +180,7 @@ public final class FileOperations {
                 if isAlreadyThere(source, target) {
                     if kind == .move { continue }
                     target = FileNaming.duplicate(name, in: folder, isFolder: isFolder)
-                } else if FileSystem.isDescendant(folder, of: source) {
+                } else if FileSystem.isDescendant(folder.resolvingSymlinksInPath(), of: source) {
                     throw FileOperationError.intoItself
                 } else if let existing = FileSystem.identity(target) {
                     // An item this same batch just put there is neither replaced nor a reason to skip.
@@ -222,10 +224,12 @@ public final class FileOperations {
         do {
             if replaces { old = try trash(target) }
             if let staged {
-                try publish(staged, as: target)
+                try publish(staged.url, as: target)
                 if kind == .move {
                     do {
-                        aside = try setAside(source)
+                        // The original is about to be deleted, so the copy has to be safely stored first.
+                        try flush(target)
+                        aside = try setAside(source, unchangedSince: staged.original, copier: copier)
                     } catch {
                         try? FileCopier.remove(target)
                         throw error
@@ -235,7 +239,7 @@ public final class FileOperations {
                 try renameWithoutOverwriting(source, to: target)
             }
         } catch {
-            if let staged { try? FileCopier.remove(staged) }
+            if let staged { try? FileCopier.remove(staged.url) }
             if let old {
                 // Put the original back rather than leaving the user with neither file.
                 do {
@@ -263,17 +267,32 @@ public final class FileOperations {
     }
 
     /// Takes the original out of sight in one step, so it is never seen half deleted.
-    private func setAside(_ source: URL) throws -> URL {
+    /// Puts it back if it was written to after it was copied.
+    private func setAside(_ source: URL, unchangedSince original: FileCopier.Snapshot, copier: FileCopier) throws -> URL {
         let aside = FileCopier.hiddenSibling(of: source)
         guard Darwin.rename(source.path, aside.path) == 0 else { throw FileOperationError.originalNotDeletable }
+        do {
+            guard try copier.snapshot(aside) == original else { throw FileOperationError.changedWhileCopying }
+        } catch {
+            putBack(aside, as: source)
+            throw error
+        }
         return aside
+    }
+
+    private func putBack(_ aside: URL, as original: URL) {
+        if (try? renameWithoutOverwriting(aside, to: original)) != nil { return }
+        // Something else took the name meanwhile. A numbered name still beats a hidden one.
+        let free = FileNaming.available(original.lastPathComponent, in: original.deletingLastPathComponent(),
+                                        isFolder: FileSystem.isBrowsableFolder(aside))
+        try? renameWithoutOverwriting(aside, to: free)
     }
 
     private func removeAside(_ aside: URL, original: URL) throws {
         do {
             try FileCopier.remove(aside)
         } catch {
-            try? renameWithoutOverwriting(aside, to: original)
+            putBack(aside, as: original)
             throw FileOperationError.originalNotDeleted
         }
     }
@@ -369,9 +388,38 @@ public final class FileOperations {
         switch errno {
         case EEXIST: throw FileOperationError.alreadyExists(target.lastPathComponent)
         case ENOTSUP, EINVAL: // Some network and foreign disk formats lack the exclusive variant.
-            guard Darwin.rename(source.path, target.path) == 0 else { fallthrough }
+            try Self.reserveAndRename(source, to: target)
         default: throw FileOperationError.system(errno, source.lastPathComponent)
         }
+    }
+
+    /// Claims the name with an empty item first, which fails if anyone else has it, then replaces that item.
+    static func reserveAndRename(_ source: URL, to target: URL) throws {
+        let isFolder = FileSystem.isRealDirectory(source)
+        if isFolder {
+            guard mkdir(target.path, 0o700) == 0 else { throw reservationError(target) }
+        } else {
+            let file = open(target.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard file >= 0 else { throw reservationError(target) }
+            close(file)
+        }
+        var info = stat()
+        if !isFolder, lstat(target.path, &info) != 0 || info.st_size != 0 {
+            throw FileOperationError.alreadyExists(target.lastPathComponent)
+        }
+        guard Darwin.rename(source.path, target.path) == 0 else {
+            let code = errno
+            if isFolder {
+                rmdir(target.path)
+            } else if lstat(target.path, &info) == 0, info.st_size == 0 {
+                unlink(target.path)
+            }
+            throw FileOperationError.system(code, source.lastPathComponent)
+        }
+    }
+
+    private static func reservationError(_ target: URL) -> FileOperationError {
+        errno == EEXIST ? .alreadyExists(target.lastPathComponent) : .system(errno, target.lastPathComponent)
     }
 }
 

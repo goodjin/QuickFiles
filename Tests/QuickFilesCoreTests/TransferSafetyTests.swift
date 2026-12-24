@@ -119,6 +119,65 @@ final class TransferSafetyTests: FolderTestCase {
         XCTAssertEqual(try contents(disk.url), [])
     }
 
+    func testAWriteWhileTheCopyIsBeingStoredKeepsTheOriginal() throws {
+        let disk = try TestDisk()
+        let old = disk.url.appendingPathComponent("log")
+        try "old".write(to: old, atomically: true, encoding: .utf8)
+        let source = try file("a/log", "1")
+        let bin = disk.url.appendingPathComponent("bin")
+        let operations = FileOperations(trash: { try FileManager.default.moveItem(at: $0, to: bin); return bin }, flush: { _ in
+            let handle = try FileHandle(forWritingTo: source)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data("2".utf8))
+            try handle.close()
+        })
+        let result = operations.transfer([source], into: disk.url, kind: .move, policy: .replace, confirmed: [source])
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertTrue(result.changes.isEmpty)
+        XCTAssertEqual(text("a/log"), "12")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path + "/a"), ["log"])
+        XCTAssertEqual(try contents(disk.url), ["log"])
+        XCTAssertEqual(try String(contentsOf: old, encoding: .utf8), "old")
+    }
+
+    func testAFailedFlushKeepsTheOriginal() throws {
+        let disk = try TestDisk()
+        let source = try file("a/f.txt", "1")
+        let operations = FileOperations(trash: { $0 }, flush: { _ in throw FileOperationError.system(EIO, "f.txt") })
+        let result = operations.transfer([source], into: disk.url, kind: .move, policy: .keepBoth, confirmed: [])
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertTrue(result.changes.isEmpty)
+        XCTAssertEqual(text("a/f.txt"), "1")
+        XCTAssertEqual(try contents(disk.url), [])
+        XCTAssertThrowsError(try FileCopier.flush(disk.url.appendingPathComponent("gone/f.txt")))
+    }
+
+    func testRenamingWithoutTheExclusiveVariantNeverOverwrites() throws {
+        for format in ["APFS", "ExFAT", "MS-DOS"] {
+            let disk = try TestDisk(format: format)
+            let manager = FileManager.default
+            func at(_ name: String) -> URL { disk.url.appendingPathComponent(name) }
+            try "1".write(to: at("one"), atomically: false, encoding: .utf8)
+            try "2".write(to: at("two"), atomically: false, encoding: .utf8)
+            try manager.createDirectory(at: at("dir/sub"), withIntermediateDirectories: true)
+            try manager.createDirectory(at: at("empty"), withIntermediateDirectories: true)
+
+            XCTAssertNoThrow(try FileCopier.flush(at("dir")), format)
+            XCTAssertNoThrow(try FileCopier.flushEachItem(at("dir")), format)
+
+            XCTAssertThrowsError(try FileOperations.reserveAndRename(at("one"), to: at("two")), format)
+            XCTAssertThrowsError(try FileOperations.reserveAndRename(at("dir"), to: at("empty")), format)
+            XCTAssertThrowsError(try FileOperations.reserveAndRename(at("gone"), to: at("new")), format)
+            XCTAssertEqual(try contents(disk.url), ["dir", "dir/sub", "empty", "one", "two"], format)
+            XCTAssertEqual(try String(contentsOf: at("two"), encoding: .utf8), "2", format)
+
+            try FileOperations.reserveAndRename(at("one"), to: at("three"))
+            try FileOperations.reserveAndRename(at("dir"), to: at("folder"))
+            XCTAssertEqual(try contents(disk.url), ["empty", "folder", "folder/sub", "three", "two"], format)
+            XCTAssertEqual(try String(contentsOf: at("three"), encoding: .utf8), "1", format)
+        }
+    }
+
     // MARK: Fidelity
 
     func testCopiesKeepLinksDatesAttributesAndLocks() throws {
@@ -189,6 +248,30 @@ final class TransferSafetyTests: FolderTestCase {
         XCTAssertEqual(operations.conflicts([one], into: link, kind: .move), [])
         XCTAssertTrue(transfer([one], into: link, kind: .move, policy: .replace).changes.isEmpty)
         XCTAssertEqual(try names("a"), ["f.txt"])
+    }
+
+    func testReplacingAFolderThatIsBeingBrowsedThroughALinkIsRefused() throws {
+        // b/dir holds the source, which was picked through the link to that same folder.
+        try file("b/dir/dir/f.txt", "f"); try file("b/dir/other.txt", "other")
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("b/dir"))
+        let source = link.appendingPathComponent("dir")
+        for kind in [TransferKind.copy, .move] {
+            let result = transfer([source], into: root.appendingPathComponent("b"), kind: kind, policy: .replace)
+            XCTAssertEqual(result.failures.count, 1)
+            XCTAssertTrue(result.changes.isEmpty)
+        }
+        XCTAssertEqual(text("b/dir/dir/f.txt"), "f")
+        XCTAssertEqual(text("b/dir/other.txt"), "other")
+    }
+
+    func testAFolderCannotGoIntoItselfThroughALink() throws {
+        try file("a/dir/f.txt")
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("a/dir"))
+        let result = transfer([root.appendingPathComponent("a/dir")], into: link, kind: .copy, policy: .keepBoth)
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertEqual(try names("a/dir"), ["f.txt"])
     }
 
     // MARK: Undo
