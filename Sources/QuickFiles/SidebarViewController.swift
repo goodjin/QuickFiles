@@ -38,6 +38,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         view = scroll
 
         observe(.default, FolderStore.didChange)
+        observe(.default, NSApplication.didBecomeActiveNotification)
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             observe(workspace, name)
@@ -55,6 +56,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func highlight(_ folder: URL) {
         current = folder
+        let hasDeletedRecent = rows.contains {
+            if case .folder(let url, .recent) = $0 { return !FileSystem.isDirectory(url) }
+            return false
+        }
+        if hasDeletedRecent { return reload() }
         let index = rows.firstIndex {
             if case .folder(let url, let section) = $0 { return section != .recent && url.path == folder.path }
             return false
@@ -80,7 +86,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     @objc private func clicked() {
         guard let (url, _) = folder(at: table.clickedRow) else { return }
-        onOpen(url, NSEvent.modifierFlags.contains(.command))
+        // The first click reorders the recents, so the second of a double-click would open another folder.
+        let isRepeat = NSApp.currentEvent.map { $0.type == .leftMouseUp && $0.clickCount > 1 } ?? false
+        if !isRepeat { onOpen(url, NSEvent.modifierFlags.contains(.command)) }
         if let current { highlight(current) }
     }
 
