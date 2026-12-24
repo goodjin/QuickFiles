@@ -154,6 +154,10 @@ final class PreviewTests: FolderTestCase {
         XCTAssertEqual(try JSONNode.parse("{\"a\":1}\n{\"a\":2}\n", allowsMany: true).count, 2)
     }
 
+    func testJSONLinesNeedOneValuePerLine() {
+        for text in ["01", "{} {}", "1\n2 3"] { XCTAssertThrowsError(try JSONNode.parse(text, allowsMany: true), text) }
+    }
+
     // MARK: Pages
 
     private func html(_ url: URL, _ format: PreviewFormat) throws -> String {

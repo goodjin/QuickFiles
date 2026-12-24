@@ -76,7 +76,9 @@ private struct Parser {
         skipSpace()
         repeat {
             nodes.append(JSONNode(key: nil, value: try value(depth: 0)))
+            let end = index
             skipSpace()
+            if current != nil, !bytes[end..<index].contains(0x0A) { throw Failure() }
         } while allowsMany && current != nil
         if current != nil { throw Failure() }
         return nodes
