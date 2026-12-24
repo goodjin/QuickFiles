@@ -16,7 +16,7 @@ final class FileListViewController: NSViewController {
     var onSort: () -> Void = {}
     var onRename: (FileItem, String) -> Void = { _, _ in }
     var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
-    /// False while the list still shows the folder just left.
+    /// False while the list is waiting for its folder's contents.
     var acceptsDrops: () -> Bool = { true }
     private var dropTarget: URL?
 
@@ -34,6 +34,7 @@ final class FileListViewController: NSViewController {
     var sortOrder = SortOrder()
     /// Where the arrow keys carry on after the selected files have been moved away.
     private var resumeRow: Int?
+    private var loadingMessage: Timer?
     private var privacyPane = ""
     private var editingRow: Int?
     private var renameWasCancelled = false
@@ -177,12 +178,15 @@ final class FileListViewController: NSViewController {
         cancelRename()
         folder = newFolder
         items = []
-        isLoading = false
+        if case .loading = problem { isLoading = true } else { isLoading = false }
         reload(selecting: [], scroll: false)
         switch problem {
         case .loading:
-            isLoading = true
-            showMessage("正在读取…")
+            showMessage(nil)
+            // Most folders are read before a message could be noticed; it would only flash.
+            loadingMessage = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+                self?.showMessage("正在读取…")
+            }
         case .access(.filesAndFolders):
             showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 文件与文件夹”里打开 QuickFiles 的开关。")
             showSettingsButton(for: "Privacy_FilesAndFolders")
@@ -212,6 +216,7 @@ final class FileListViewController: NSViewController {
     }
 
     private func showMessage(_ text: String?) {
+        loadingMessage?.invalidate()
         message.stringValue = text ?? ""
         message.isHidden = text == nil
         settingsButton.isHidden = true

@@ -45,6 +45,35 @@ final class RefreshTests: XCTestCase {
         wait("the selection") { pane.selectedItems.map(\.name) == ["inner"] }
     }
 
+    func testNeverShowsPreviousFolderUnderNewTitle() throws {
+        for name in ["first/a", "second/b"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        let first = root.appendingPathComponent("first"), second = root.appendingPathComponent("second")
+        let pane = PaneViewController(session: .init(tabs: [first.path, second.path], activeTab: 0))
+        _ = pane.view
+        wait("the first folder") { pane.list.items.map(\.name) == ["a"] }
+        pane.list.table.selectAll(nil)
+
+        let steps: [(String, URL, String, () -> Void)] = [
+            ("opening", second, "b", { pane.navigate(to: second) }),
+            ("going back", first, "a", { pane.goBack() }),
+            ("going forward", second, "b", { pane.goForward() }),
+            ("going back again", first, "a", { pane.goBack() }),
+            ("switching tab", second, "b", { pane.selectTab(1) }),
+            ("closing tab", first, "a", { pane.closeActiveTab() }),
+        ]
+        for (step, folder, file, go) in steps {
+            go()
+            // The main queue has not run since, so this is what the user sees until the folder has been read.
+            XCTAssertEqual(pane.folder.path, folder.path, step)
+            XCTAssertEqual(pane.list.folder.path, folder.path, step)
+            XCTAssertEqual(pane.list.table.numberOfRows, 0, step)
+            XCTAssertTrue(pane.selectedItems.isEmpty, step)
+            wait(step) { pane.list.items.map(\.name) == [file] }
+        }
+    }
+
     private func items() throws -> [FileItem] {
         DirectoryLister.sorted(try DirectoryLister.items(in: root, showHidden: false), by: SortOrder())
     }

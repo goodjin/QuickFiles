@@ -51,8 +51,7 @@ final class PaneViewController: NSViewController {
     var folder: URL { tabs[activeTab].history.current }
     var canGoBack: Bool { tabs[activeTab].history.canGoBack }
     var canGoForward: Bool { tabs[activeTab].history.canGoForward }
-    /// Empty while another folder is loading, so that actions never hit files of the folder just left.
-    var selectedItems: [FileItem] { list.folder.path == folder.path ? list.selectedItems : [] }
+    var selectedItems: [FileItem] { list.selectedItems }
     var tabCount: Int { tabs.count }
     var session: Session.Pane { Session.Pane(tabs: tabs.map(\.history.current.path), activeTab: activeTab, sort: list.sortOrder) }
 
@@ -132,7 +131,7 @@ final class PaneViewController: NSViewController {
             }, completion: { [weak self] in self?.reload(selecting: $0.results) })
         }
         list.onSort = { [weak self] in self?.onChange() }
-        list.acceptsDrops = { [weak self] in self.map { $0.list.folder.path == $0.folder.path } ?? false }
+        list.acceptsDrops = { [weak self] in self.map { !$0.list.isLoading } ?? false }
         list.onDrop = { [weak self] in self?.drop($0, into: $1, $2) }
 
         observers = [
@@ -265,7 +264,7 @@ final class PaneViewController: NSViewController {
 
     private func rememberSelection() {
         // Leaving before a folder has loaded keeps the selection remembered for it.
-        guard list.folder.path == folder.path, !list.isLoading else { return }
+        guard !list.isLoading else { return }
         tabs[activeTab].selection = selectedItems.map(\.name)
         tabs[activeTab].scrollOffset = list.scrollOffset
     }
@@ -354,13 +353,8 @@ final class PaneViewController: NSViewController {
         loadGeneration += 1
         let generation = loadGeneration, folder = folder, showHidden = showHidden, order = list.sortOrder, watcher = watcher
         activeLoad = Load(folder: folder, showHidden: showHidden, request: request)
-        if list.folder.path != folder.path {
-            // The old folder's files must not stay under the new folder's name.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self, self.loadGeneration == generation, self.activeLoad != nil else { return }
-                self.list.show(.loading, in: folder)
-            }
-        }
+        // The old folder's files must never be seen or used under the new folder's name.
+        if list.folder.path != folder.path { list.show(.loading, in: folder) }
         queue.async { [weak self] in
             watcher?.start()
             let result = Result {
@@ -411,6 +405,7 @@ final class PaneViewController: NSViewController {
             statusLabel.stringValue = status
             return
         }
+        guard !list.isLoading else { return statusLabel.stringValue = "" }
         let selected = list.selectedItems
         var parts = [selected.isEmpty ? "\(list.items.count) 项" : "已选择 \(selected.count) 项，共 \(list.items.count) 项"]
         let sizes = selected.compactMap(\.size)
