@@ -67,7 +67,8 @@ final class FileCell: NSTableCellView {
         if isName { icon?.draw(in: iconFrame) }
         guard editor == nil, !text.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
         let isSelected = backgroundStyle == .emphasized
-        let color: NSColor = isSelected ? .alternateSelectedControlTextColor : isName ? .labelColor : .secondaryLabelColor
+        let selectedColor = NSColor.alternateSelectedControlTextColor.withAlphaComponent(isName ? 1 : 0.7)
+        let color = isSelected ? selectedColor : isName ? .labelColor : .secondaryLabelColor
         drawText(in: context, color: color)
     }
 
