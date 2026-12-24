@@ -370,4 +370,34 @@ final class FileOperationsTests: FolderTestCase {
         XCTAssertEqual(message { operations.moveToTrash([locked]) }, lockedMessage)
         XCTAssertEqual(try names("a"), ["f.txt"])
     }
+
+    func testNewFolderTakesSelectionAndUndoesAsOneStep() throws {
+        let items = [try file("a.txt", "a"), try folder("b"), try folder("未命名文件夹")]
+        let made = try operations.createFolder(named: "未命名文件夹", containing: items, in: root)
+        XCTAssertEqual(made.results.map(\.lastPathComponent), ["未命名文件夹 2"])
+        XCTAssertEqual(try names("未命名文件夹 2"), ["a.txt", "b", "未命名文件夹"])
+
+        let undone = operations.revert(made.changes)
+        XCTAssertTrue(undone.failures.isEmpty)
+        XCTAssertEqual(try names("").filter { !$0.hasPrefix(".") }, ["a.txt", "b", "未命名文件夹"])
+
+        XCTAssertTrue(operations.revert(undone.changes).failures.isEmpty)
+        XCTAssertEqual(try names("未命名文件夹 2"), ["a.txt", "b", "未命名文件夹"])
+    }
+
+    func testNewFolderIsNotLeftEmptyWhenNothingCouldBeMoved() throws {
+        let made = try operations.createFolder(named: "新", containing: [root.appendingPathComponent("gone")], in: root)
+        XCTAssertEqual(made.failures.count, 1)
+        XCTAssertTrue(made.changes.isEmpty)
+        XCTAssertFalse(FileSystem.exists(root.appendingPathComponent("新")))
+    }
+
+    func testNewFileNameKeepsTypedExtension() {
+        for (typed, name) in [
+            "notes.md.txt": "notes.md", "main.rs.txt": "main.rs", "data.json.txt": "data.json", "notes.txt": "notes.txt",
+            "v1.2.txt": "v1.2.txt", "2024.计划.txt": "2024.计划.txt", "notes.md": "notes.md", "Makefile": "Makefile",
+        ] {
+            XCTAssertEqual(FileNaming.newFileName(typed), name)
+        }
+    }
 }

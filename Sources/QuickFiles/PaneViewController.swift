@@ -125,12 +125,20 @@ final class PaneViewController: NSViewController {
             self?.updateStatus()
             self?.onSelectionChange()
         }
-        list.onRename = { [weak self] item, name in
+        list.onRename = { [weak self] item, name, next in
             guard let self else { return }
             let rename = {
                 OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: {
                     try $0.rename(item.url, to: name)
-                }, completion: { [weak self] in self?.reload(selecting: $0.results) })
+                }, completion: { [weak self] result in
+                    guard let self else { return }
+                    let isStillHere = self.folder.path == item.url.deletingLastPathComponent().path
+                    if let next, isStillHere, !result.results.isEmpty {
+                        self.reload(selecting: [next.url]) { $0.renameSelected() }
+                    } else {
+                        self.reload(selecting: result.results)
+                    }
+                })
             }
             let willVanish = name.hasPrefix(".") && !item.isHidden && !self.showHidden && (try? FileNaming.validate(name)) != nil
             willVanish ? OperationRunner.shared.confirmHiding(name, in: self.view.window, then: rename) : rename()
@@ -290,11 +298,11 @@ final class PaneViewController: NSViewController {
     func reload() { load(selection: nil) }
 
     /// Refreshes the list and selects those of `urls` that are in this folder.
-    func reload(selecting urls: [URL], thenRename: Bool = false) {
+    func reload(selecting urls: [URL], then followUp: ((FileListViewController) -> Void)? = nil) {
         let names = urls.filter { FileSystem.isSameItem($0.deletingLastPathComponent(), folder) || $0.deletingLastPathComponent().path == folder.path }
             .map(\.lastPathComponent)
         load(selection: names.isEmpty ? nil : names) { [weak self] in
-            if thenRename { self?.list.renameSelected() }
+            if let self { followUp?(self.list) }
         }
     }
 

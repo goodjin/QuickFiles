@@ -14,7 +14,8 @@ final class FileListViewController: NSViewController {
     var onQuickLook: () -> Void = {}
     var onSelectionChange: () -> Void = {}
     var onSort: () -> Void = {}
-    var onRename: (FileItem, String) -> Void = { _, _ in }
+    /// `next` is the file to rename after this one, when Tab was pressed.
+    var onRename: (FileItem, String, _ next: FileItem?) -> Void = { _, _, _ in }
     var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
     /// False while the list still shows the folder just left.
     var acceptsDrops: () -> Bool = { true }
@@ -34,6 +35,7 @@ final class FileListViewController: NSViewController {
     private var privacyPane = ""
     private var editingRow: Int?
     private var renameWasCancelled = false
+    private var isNamingNew = false
     private var pendingItems: [FileItem]?
     private var lastTyped: TimeInterval = 0
     private var fittedWidth: CGFloat = 0
@@ -224,13 +226,15 @@ final class FileListViewController: NSViewController {
 
     // MARK: Renaming
 
-    func renameSelected() {
+    /// `isNew` means the item was just created and still has its default name.
+    func renameSelected(isNew: Bool = false) {
         guard table.selectedRowIndexes.count == 1, !isRenaming else { return }
         let row = table.selectedRow
         table.scrollRowToVisible(row)
         guard let field = nameField(row) else { return }
         editingRow = row
         renameWasCancelled = false
+        isNamingNew = isNew
         field.isEditable = true
         // Labels are created with this off, which leaves typing without undo.
         field.cell?.allowsUndo = true
@@ -285,11 +289,14 @@ extension FileListViewController: NSTextFieldDelegate {
 
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let row = editingRow, let field = notification.object as? NSTextField else { return }
+        let isNew = isNamingNew
+        isNamingNew = false
         editingRow = nil
         field.isEditable = false
         let item = items[row]
         let typed = field.stringValue
-        let name = typed == item.name ? typed : FileNaming.singleLine(typed)
+        var name = typed == item.name ? typed : FileNaming.singleLine(typed)
+        if isNew, !item.isFolder { name = FileNaming.newFileName(name) }
         field.stringValue = item.name
         let newItems = pendingItems
         pendingItems = nil
@@ -299,11 +306,24 @@ extension FileListViewController: NSTextFieldDelegate {
         if movement == NSReturnTextMovement || movement == NSTabTextMovement || movement == NSBacktabTextMovement {
             DispatchQueue.main.async { [self] in view.window?.makeFirstResponder(table) }
         }
-        if !renameWasCancelled, !name.isEmpty, name != item.name { onRename(item, name) }
+        var next: FileItem?
+        if !renameWasCancelled, !isNew {
+            let step = movement == NSTabTextMovement ? 1 : movement == NSBacktabTextMovement ? -1 : 0
+            if step != 0, items.indices.contains(row + step) { next = items[row + step] }
+        }
+        let isChanged = !renameWasCancelled && !name.isEmpty && name != item.name
+        if isChanged { onRename(item, name, next) }
         if let newItems {
             DispatchQueue.main.async { [self] in
                 // The sort order may have changed while the name was being edited.
                 show(DirectoryLister.sorted(newItems, by: sortOrder), sortedBy: sortOrder, in: folder, selection: nil)
+            }
+        }
+        if let next, !isChanged {
+            DispatchQueue.main.async { [self] in
+                guard let row = items.firstIndex(where: { $0.url.path == next.url.path }) else { return }
+                table.selectRowIndexes([row], byExtendingSelection: false)
+                renameSelected()
             }
         }
     }

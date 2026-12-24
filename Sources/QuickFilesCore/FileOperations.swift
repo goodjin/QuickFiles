@@ -139,6 +139,20 @@ public final class FileOperations {
         return .single(.created(url), result: url)
     }
 
+    /// Puts `items` into a new folder beside them. No folder is left behind when none of them can be moved.
+    public func createFolder(named name: String, containing items: [URL], in folder: URL) throws -> OperationResult {
+        var result = try createFolder(named: name, in: folder)
+        guard let created = result.results.first else { return result }
+        let moves = transfer(items, into: created, kind: .move, policy: .keepBoth, confirmed: [])
+        result.changes += moves.changes
+        result.failures = moves.failures
+        if moves.changes.isEmpty, rmdir(created.path) == 0 {
+            result.changes = []
+            result.results = []
+        }
+        return result
+    }
+
     public func createFile(named name: String, in folder: URL) throws -> OperationResult {
         let url = FileNaming.available(name, in: folder, isFolder: false)
         try explainingPermissions(of: [url]) {

@@ -50,13 +50,13 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         panel.isReleasedWhenClosed = false
     }
 
-    func show(_ urls: [URL], below view: NSView) {
+    func show(_ urls: [URL], below view: NSView, selectsFirst: Bool = true) {
         self.urls = urls
         wasNavigated = false
         table.reloadData()
         guard let window = view.window else { return }
         emptyLabel.isHidden = !urls.isEmpty
-        if !urls.isEmpty {
+        if !urls.isEmpty, selectsFirst {
             table.selectRowIndexes([0], byExtendingSelection: false)
             table.scrollRowToVisible(0)
         }
@@ -78,7 +78,8 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func moveSelection(by offset: Int) {
         guard !urls.isEmpty else { return }
         wasNavigated = true
-        let row = (table.selectedRow + offset + urls.count) % urls.count
+        let current = table.selectedRow < 0 && offset < 0 ? 0 : table.selectedRow
+        let row = (current + offset + urls.count) % urls.count
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
