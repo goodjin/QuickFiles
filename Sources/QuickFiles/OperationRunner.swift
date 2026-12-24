@@ -15,11 +15,16 @@ final class OperationRunner {
     private var idleHandlers: [() -> Void] = []
 
     private(set) var isBusy = false
+    /// Only transfers take long; anything else is worth waiting for instead of refusing the next action.
+    private var isTransferring = false
+    /// While a question about an action is open, later actions wait so that they stay behind it.
+    private var isAsking = false
+    private var waiting: [() -> Void] = []
     /// What is running right now, e.g. "正在拷贝 2/10：照片".
     private(set) var status: String?
 
-    var undoTitle: String? { isBusy ? nil : history.undoTitle }
-    var redoTitle: String? { isBusy ? nil : history.redoTitle }
+    var undoTitle: String? { isBusy || isAsking ? nil : history.undoTitle }
+    var redoTitle: String? { isBusy || isAsking ? nil : history.redoTitle }
 
     func cancel() {
         guard isBusy else { return }
@@ -62,7 +67,7 @@ final class OperationRunner {
         let conflicts = operations.conflicts(sources, into: folder, kind: kind)
         let hasFolder = conflicts.contains { FileSystem.isDirectory(folder.appendingPathComponent($0.lastPathComponent)) }
         askAboutConflicts(conflicts, hasFolder: hasFolder, in: window) { [self] policy in
-            run("正在\(verb)…", window, work: { [self] operations, cancellation in
+            run("正在\(verb)…", window, isTransfer: true, work: { [self] operations, cancellation in
                 operations.transfer(sources, into: folder, kind: kind, policy: policy, confirmed: conflicts,
                                     cancellation: cancellation, progress: progress("正在\(verb)", cancellation))
             }, completion: { [self] result in
@@ -73,23 +78,23 @@ final class OperationRunner {
     }
 
     func undo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
-        guard !isBusy, let entry = history.takeUndo() else { return NSSound.beep() }
+        guard !isBusy, !isAsking, let entry = history.takeUndo() else { return NSSound.beep() }
         run("正在撤销\(entry.title)…", window, work: { [self] operations, cancellation in
-            operations.revert(entry.changes, cancellation: cancellation, progress: progress("正在撤销", cancellation))
+            operations.revert(entry.changes, disks: entry.disks, cancellation: cancellation, progress: progress("正在撤销", cancellation))
         },
             completion: { [self] result in
-                history.finishedUndo(entry.title, result)
+                history.finishedUndo(entry, result)
                 completion(result)
             })
     }
 
     func redo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
-        guard !isBusy, let entry = history.takeRedo() else { return NSSound.beep() }
+        guard !isBusy, !isAsking, let entry = history.takeRedo() else { return NSSound.beep() }
         run("正在重做\(entry.title)…", window, work: { [self] operations, cancellation in
-            operations.revert(entry.changes, cancellation: cancellation, progress: progress("正在重做", cancellation))
+            operations.revert(entry.changes, disks: entry.disks, cancellation: cancellation, progress: progress("正在重做", cancellation))
         },
             completion: { [self] result in
-                history.finishedRedo(entry.title, result)
+                history.finishedRedo(entry, result)
                 completion(result)
             })
     }
@@ -97,13 +102,19 @@ final class OperationRunner {
     // MARK: Running
 
     private func run(
-        _ status: String, _ window: NSWindow?, work: @escaping Work,
+        _ status: String, _ window: NSWindow?, isTransfer: Bool = false, work: @escaping Work,
         completion: @escaping (OperationResult) -> Void
     ) {
+        if isAsking || isBusy && !isTransferring {
+            // E.g. "新建文件夹" clicked while a name is being edited: that rename has only just started.
+            waiting.append { [self] in run(status, window, isTransfer: isTransfer, work: work, completion: completion) }
+            return
+        }
         guard !isBusy else {
             return showBusy(in: window)
         }
         isBusy = true
+        isTransferring = isTransfer
         let flag = CancellationFlag()
         cancellation = flag
         update(status)
@@ -113,11 +124,28 @@ final class OperationRunner {
                 isBusy = false
                 update(nil)
                 completion(result)
+                // The next action may have relied on this one, so failing or cancelling drops it.
+                let next = waiting
+                waiting = []
+                if result.failures.isEmpty, !flag.isCancelled { next.forEach { $0() } }
                 report(result.failures, in: window)
+                if isBusy { return }
                 let handlers = idleHandlers
                 idleHandlers = []
                 handlers.forEach { $0() }
             }
+        }
+    }
+
+    /// Runs `action` if the answer is yes. Whatever was started in the meantime follows either way.
+    func ask(_ question: (_ answer: @escaping (Bool) -> Void) -> Void, then action: @escaping () -> Void) {
+        isAsking = true
+        question { [self] confirmed in
+            isAsking = false
+            let later = waiting
+            waiting = []
+            if confirmed { action() }
+            if isBusy, !isTransferring { waiting += later } else { later.forEach { $0() } }
         }
     }
 
@@ -184,6 +212,16 @@ final class OperationRunner {
         alert.informativeText = text
         alert.addButton(withTitle: "好")
         present(alert, in: window) { _ in }
+    }
+
+    /// Asks before a rename makes an item vanish from the list.
+    func confirmHiding(_ name: String, in window: NSWindow?, then proceed: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "改名后“\(name)”会被隐藏。"
+        alert.informativeText = "名称以“.”开头的项目默认不显示，按 ⇧⌘. 可以显示隐藏文件。"
+        alert.addButton(withTitle: "仍然改名")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        ask({ answer in present(alert, in: window) { answer($0 == .alertFirstButtonReturn) } }, then: proceed)
     }
 
     private func present(_ alert: NSAlert, in window: NSWindow?, then handler: @escaping (NSApplication.ModalResponse) -> Void) {
