@@ -108,6 +108,11 @@ final class PreviewTests: FolderTestCase {
         XCTAssertEqual(DelimitedText("a,b\tc", separator: UInt8(ascii: "\t")).header, ["a,b", "c"])
     }
 
+    func testCopiedCSVRowsKeepTheirCells() {
+        let table = DelimitedText("h\nplain,5\" pipe,\"a\tb\"\n\"one\r\ntwo\",\"\"\"x\"\"\"\nlast")
+        XCTAssertEqual(table.copyText(of: [0, 1]), "plain\t5\" pipe\t\"a\tb\"\n\"one\r\ntwo\"\t\"\"\"x\"\"\"")
+    }
+
     func testCSVLimits() {
         let cut = DelimitedText("h\n1\n2\n3", maxRows: 2)
         XCTAssertEqual(cut.rows, [["1"], ["2"]])

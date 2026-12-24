@@ -136,7 +136,7 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
 
     private func copySelection() {
         guard let content, !table.selectedRowIndexes.isEmpty else { return }
-        write(table.selectedRowIndexes.map { content.rows[$0].joined(separator: "\t") }.joined(separator: "\n"))
+        write(content.copyText(of: table.selectedRowIndexes))
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { content?.rows.count ?? 0 }

@@ -21,6 +21,16 @@ public struct DelimitedText: Equatable {
         self.isCut = isCut
     }
 
+    /// The rows as text that spreadsheets paste back into the same cells.
+    public func copyText(of indexes: IndexSet) -> String {
+        indexes.map { rows[$0].map(Self.cell).joined(separator: "\t") }.joined(separator: "\n")
+    }
+
+    private static func cell(_ text: String) -> String {
+        let needsQuotes = text.utf8.first == quote || text.utf8.contains { $0 == UInt8(ascii: "\t") || $0 == newline || $0 == carriageReturn }
+        return needsQuotes ? "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : text
+    }
+
     private static let quote = UInt8(ascii: "\""), newline = UInt8(ascii: "\n"), carriageReturn = UInt8(ascii: "\r")
 
     /// The candidate that appears most often in the first line, outside quotes.
