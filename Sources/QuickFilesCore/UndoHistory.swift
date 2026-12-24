@@ -23,12 +23,16 @@ public struct UndoHistory {
     public mutating func takeUndo() -> Entry? { undoStack.popLast() }
     public mutating func takeRedo() -> Entry? { redoStack.popLast() }
 
-    /// Call with the inverse changes once an undone entry has been reverted.
-    public mutating func finishedUndo(_ title: String, _ inverse: [FileChange]) {
+    /// Call with the result of reverting an undone entry. What could not be reverted stays undoable.
+    public mutating func finishedUndo(_ title: String, _ result: OperationResult) {
+        let inverse = result.changes, remaining = result.retryable
+        if !remaining.isEmpty { undoStack.append(Entry(title: title, changes: remaining)) }
         if !inverse.isEmpty { redoStack.append(Entry(title: title, changes: inverse)) }
     }
 
-    public mutating func finishedRedo(_ title: String, _ inverse: [FileChange]) {
+    public mutating func finishedRedo(_ title: String, _ result: OperationResult) {
+        let inverse = result.changes, remaining = result.retryable
+        if !remaining.isEmpty { redoStack.append(Entry(title: title, changes: remaining)) }
         if !inverse.isEmpty { undoStack.append(Entry(title: title, changes: inverse)) }
     }
 }

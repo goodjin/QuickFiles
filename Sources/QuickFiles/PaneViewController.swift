@@ -113,9 +113,13 @@ final class PaneViewController: NSViewController {
         }
         list.onRename = { [weak self] item, name in
             guard let self else { return }
-            OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: {
-                try $0.rename(item.url, to: name)
-            }, completion: { [weak self] in self?.reload(selecting: $0.results) })
+            let rename = {
+                OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: {
+                    try $0.rename(item.url, to: name)
+                }, completion: { [weak self] in self?.reload(selecting: $0.results) })
+            }
+            let willVanish = name.hasPrefix(".") && !item.isHidden && !self.showHidden && (try? FileNaming.validate(name)) != nil
+            willVanish ? OperationRunner.shared.confirmHiding(name, in: self.view.window, then: rename) : rename()
         }
         list.onDrop = { [weak self] sources, target, kind in
             OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self?.view.window) { result in

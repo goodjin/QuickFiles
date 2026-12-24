@@ -30,12 +30,15 @@ public struct OperationResult {
     /// Where the affected items ended up, for selecting them afterwards.
     public var results: [URL] = []
     public var failures: [FileFailure] = []
+    /// Changes `revert` could not reverse yet, but could once what blocks them is gone.
+    public var retryable: [FileChange] = []
 
     public init() {}
 }
 
 public enum FileOperationError: LocalizedError {
     case intoItself, wouldDestroySource, alreadyExists(String), missing, cancelled
+    case locked(String), folderNotWritable(String), notPermitted(String)
 
     public var errorDescription: String? {
         switch self {
@@ -44,6 +47,9 @@ public enum FileOperationError: LocalizedError {
         case .alreadyExists(let name): return "“\(name)”已存在。"
         case .missing: return "项目已不存在。"
         case .cancelled: return "已取消。"
+        case .locked(let name): return "“\(name)”已锁定。请先在访达的“显示简介”里取消锁定。"
+        case .folderNotWritable(let name): return "你没有权限更改文件夹“\(name)”里的内容。"
+        case .notPermitted(let name): return "你没有权限更改“\(name)”。"
         }
     }
 }
@@ -80,20 +86,24 @@ public final class FileOperations {
     }
 
     init(trash: @escaping (URL) throws -> URL) {
-        self.trash = trash
+        self.trash = { url in try explainingPermissions(of: [url]) { try trash(url) } }
     }
 
     // MARK: Creating and renaming
 
     public func createFolder(named name: String, in folder: URL) throws -> OperationResult {
         let url = FileNaming.available(name, in: folder, isFolder: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        try explainingPermissions(of: [url]) {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        }
         return .single(.created(url), result: url)
     }
 
     public func createFile(named name: String, in folder: URL) throws -> OperationResult {
         let url = FileNaming.available(name, in: folder, isFolder: false)
-        try Data().write(to: url, options: .withoutOverwriting)
+        try explainingPermissions(of: [url]) {
+            try Data().write(to: url, options: .withoutOverwriting)
+        }
         return .single(.created(url), result: url)
     }
 
@@ -248,6 +258,7 @@ public final class FileOperations {
                     result.results.append(original)
                 }
             } catch {
+                if case FileOperationError.missing = error {} else { result.retryable.insert(change, at: 0) }
                 result.failures.append(FileFailure(url: change.primaryURL, message: error.localizedDescription))
             }
         }
@@ -261,12 +272,35 @@ public final class FileOperations {
             guard FileSystem.isSameItem(source, target),
                   source.lastPathComponent.lowercased() == target.lastPathComponent.lowercased()
             else { throw FileOperationError.alreadyExists(target.lastPathComponent) }
-            guard Darwin.rename(source.path, target.path) == 0 else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            try explainingPermissions(of: [source]) {
+                guard Darwin.rename(source.path, target.path) == 0 else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
             }
             return
         }
-        try FileManager.default.moveItem(at: source, to: target)
+        try explainingPermissions(of: [source, target]) { try FileManager.default.moveItem(at: source, to: target) }
+    }
+}
+
+/// Replaces the system's vague permission errors with what is actually in the way.
+private func explainingPermissions<T>(of urls: [URL], _ body: () throws -> T) throws -> T {
+    do {
+        return try body()
+    } catch {
+        let error = error as NSError
+        let isPermission = error.domain == NSCocoaErrorDomain
+            && [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(error.code)
+            || error.domain == NSPOSIXErrorDomain && [Int(EPERM), Int(EACCES)].contains(error.code)
+        guard isPermission else { throw error }
+        for url in urls {
+            let folder = url.deletingLastPathComponent()
+            for item in [url, folder] where FileSystem.isLocked(item) {
+                throw FileOperationError.locked(item.lastPathComponent)
+            }
+            if access(folder.path, W_OK) != 0 { throw FileOperationError.folderNotWritable(folder.lastPathComponent) }
+        }
+        throw FileOperationError.notPermitted(urls[0].lastPathComponent)
     }
 }
 

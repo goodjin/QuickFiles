@@ -14,11 +14,21 @@ public enum FileNaming {
         }
     }
 
+    /// APFS counts UTF-16 units, not bytes, so 255 Chinese characters fit.
+    private static let maximumLength = 255
+
+    /// Turns line breaks that came along with pasted text into spaces. Other names are left alone.
+    public static func singleLine(_ name: String) -> String {
+        let lines = name.components(separatedBy: .newlines)
+        guard lines.count > 1 else { return name }
+        return lines.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     public static func validate(_ name: String) throws {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { throw Problem.empty }
         if name == "." || name == ".." { throw Problem.reserved }
         if name.contains("/") || name.contains(":") || name.contains("\0") { throw Problem.illegalCharacter }
-        if name.utf8.count > 255 { throw Problem.tooLong }
+        if name.utf16.count > maximumLength { throw Problem.tooLong }
     }
 
     /// Splits "a.txt" into ("a", "txt"). Folders and dotfiles keep their whole name as the stem.
