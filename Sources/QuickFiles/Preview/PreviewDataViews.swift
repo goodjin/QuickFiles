@@ -74,7 +74,6 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
         @objc func copy(_ sender: Any?) { onCopy() }
     }
 
-    private static let maxColumns = 200
     private let table = Table()
     private var content: DelimitedText?
 
@@ -103,7 +102,7 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
         let position = table.visibleRect.origin
         clear()
         table.tableColumns.forEach(table.removeTableColumn)
-        for index in 0..<min(newContent.columnCount, Self.maxColumns) {
+        for index in 0..<min(newContent.columnCount, FilePreview.maxTableColumns) {
             let column = NSTableColumn(identifier: .init("\(index)"))
             column.title = newContent.header.indices.contains(index) ? singleLine(newContent.header[index]) : ""
             column.headerCell.font = .systemFont(ofSize: 11, weight: .semibold)

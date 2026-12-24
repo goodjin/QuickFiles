@@ -124,6 +124,14 @@ final class PreviewTests: FolderTestCase {
         XCTAssertEqual(DelimitedText("h\n10\n2", isTruncated: true).rows, [["10"]])
     }
 
+    func testWideCSVSaysThatColumnsAreMissing() throws {
+        let limit = FilePreview.maxTableColumns
+        for (count, notice) in [(limit, nil), (limit + 1, "文件较大，只显示前 \(limit) 列")] {
+            let url = try file("\(count).csv", String(repeating: "x,", count: count - 1) + "x")
+            XCTAssertEqual(FilePreview.load(url, showsSource: false).notice, notice)
+        }
+    }
+
     // MARK: JSON
 
     func testJSONKeepsKeyOrderAndNumbersAsWritten() throws {

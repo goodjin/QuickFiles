@@ -22,6 +22,7 @@ public struct FilePreview {
     /// A line is laid out in one go, so minified files with huge lines are cut much earlier.
     static let maxLineLength = 50_000
     static let maxLongLineTextSize = 128 << 10
+    public static let maxTableColumns = 200
     static let maxTableSize = 16 << 20
     static let maxJSONSize = 16 << 20
     static let maxPageSize = 8 << 20
@@ -73,8 +74,11 @@ public struct FilePreview {
             let text = TextDecoder.decode(try read(url, upTo: maxTableSize), isTruncated: isTruncated)
             let separator = url.pathExtension.lowercased() == "tsv" ? UInt8(ascii: "\t") : nil
             let table = DelimitedText(text, separator: separator, isTruncated: isTruncated)
-            let isPartial = isTruncated || table.isCut
-            return FilePreview(.table(table), notice: isPartial ? "文件较大，只显示前 \(table.rows.count) 行" : nil)
+            let limits = [
+                isTruncated || table.isCut ? "前 \(table.rows.count) 行" : nil,
+                table.columnCount > maxTableColumns ? "前 \(maxTableColumns) 列" : nil,
+            ].compactMap { $0 }
+            return FilePreview(.table(table), notice: limits.isEmpty ? nil : "文件较大，只显示" + limits.joined(separator: "、"))
         case .json:
             guard size <= maxJSONSize else { return try source(url, size, notice: "文件太大，只能查看源码") }
             let isLines = ["jsonl", "ndjson"].contains(url.pathExtension.lowercased())
