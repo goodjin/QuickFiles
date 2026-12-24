@@ -306,6 +306,17 @@ final class FileOperationsTests: FolderTestCase {
         XCTAssertEqual(history.undoTitle, "重命名")
     }
 
+    func testUndoOnDisconnectedDiskCanBeRetried() throws {
+        let here = try file("a/f.txt"), disk = "QuickFiles-\(UUID().uuidString)"
+        let there = URL(fileURLWithPath: "/Volumes/\(disk)/folder/f.txt")
+        let changes: [FileChange] = [.moved(from: there, to: here), .moved(from: here, to: there), .created(there)]
+        let result = operations.revert(changes)
+        XCTAssertEqual(result.failures.map(\.message),
+                       Array(repeating: FileOperationError.diskMissing(disk).errorDescription, count: 3))
+        XCTAssertEqual(result.blocked, changes)
+        XCTAssertEqual(try names("a"), ["f.txt"])
+    }
+
     func testUndoOfVanishedItemIsNotKept() throws {
         let created = try operations.createFile(named: "f.txt", in: folder("a"))
         try FileManager.default.removeItem(at: created.results[0])

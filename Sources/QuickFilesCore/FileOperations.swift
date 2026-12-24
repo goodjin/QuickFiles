@@ -37,7 +37,7 @@ public struct OperationResult {
 }
 
 public enum FileOperationError: LocalizedError {
-    case intoItself, wouldDestroySource, alreadyExists(String), missing, folderMissing(String), cancelled
+    case intoItself, wouldDestroySource, alreadyExists(String), missing, folderMissing(String), diskMissing(String), cancelled
     case locked(String), folderNotWritable(String), notPermitted(String)
 
     public var errorDescription: String? {
@@ -47,6 +47,7 @@ public enum FileOperationError: LocalizedError {
         case .alreadyExists(let name): return "“\(name)”已存在。"
         case .missing: return "项目已不存在。"
         case .folderMissing(let name): return "文件夹“\(name)”已不存在。"
+        case .diskMissing(let name): return "磁盘“\(name)”没有连接。"
         case .cancelled: return "已取消。"
         case .locked(let name): return "“\(name)”已锁定。请先在访达的“显示简介”里取消锁定。"
         case .folderNotWritable(let name): return "你没有权限更改文件夹“\(name)”里的内容。"
@@ -252,7 +253,7 @@ public final class FileOperations {
             do {
                 switch change {
                 case .created(let url):
-                    if FileSystem.isMissing(url) { throw FileOperationError.missing }
+                    try require(url, orThrow: .missing)
                     result.changes.append(.trashed(original: url, inTrash: try trash(url)))
                 case .moved(let from, let to):
                     try moveWithoutOverwriting(to, to: from)
@@ -275,10 +276,15 @@ public final class FileOperations {
         return result
     }
 
+    private func require(_ url: URL, orThrow error: FileOperationError) throws {
+        guard FileSystem.isMissing(url) else { return }
+        throw FileSystem.disconnectedDisk(of: url).map(FileOperationError.diskMissing) ?? error
+    }
+
     private func moveWithoutOverwriting(_ source: URL, to target: URL) throws {
-        if FileSystem.isMissing(source) { throw FileOperationError.missing }
+        try require(source, orThrow: .missing)
         let folder = target.deletingLastPathComponent()
-        if FileSystem.isMissing(folder) { throw FileOperationError.folderMissing(folder.lastPathComponent) }
+        try require(folder, orThrow: .folderMissing(folder.lastPathComponent))
         if FileSystem.exists(target) {
             // "a" → "A" on a case-insensitive disk refers to one and the same file.
             guard FileSystem.isSameItem(source, target),
