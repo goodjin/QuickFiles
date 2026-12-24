@@ -16,6 +16,8 @@ public enum AccessProblem: Equatable {
             self = .ownership
             return
         }
+        // macOS decides by the real location, not by a link that leads there.
+        let folder = folder.resolvingSymlinksInPath(), home = home.resolvingSymlinksInPath()
         let switched = ["Desktop", "Documents", "Downloads"].map { home.appendingPathComponent($0) } + [URL(fileURLWithPath: "/Volumes")]
         self = switched.contains { FileSystem.isDescendant(folder, of: $0) } ? .filesAndFolders : .fullDiskAccess
     }

@@ -133,7 +133,7 @@ final class FileListViewController: NSViewController {
     func show(_ newItems: [FileItem], sortedBy order: QuickFilesCore.SortOrder, in newFolder: URL, selection: [String]?) {
         if isRenaming {
             if newFolder.path == folder.path, selection == nil {
-                pendingItems = order == sortOrder ? newItems : DirectoryLister.sorted(newItems, by: sortOrder)
+                pendingItems = newItems
                 return
             }
             cancelRename()
@@ -273,7 +273,12 @@ extension FileListViewController: NSTextFieldDelegate {
             DispatchQueue.main.async { [self] in view.window?.makeFirstResponder(table) }
         }
         if !renameWasCancelled, !name.isEmpty, name != item.name { onRename(item, name) }
-        if let newItems { DispatchQueue.main.async { [self] in show(newItems, sortedBy: sortOrder, in: folder, selection: nil) } }
+        if let newItems {
+            DispatchQueue.main.async { [self] in
+                // The sort order may have changed while the name was being edited.
+                show(DirectoryLister.sorted(newItems, by: sortOrder), sortedBy: sortOrder, in: folder, selection: nil)
+            }
+        }
     }
 }
 

@@ -68,10 +68,11 @@ public final class FolderWatcher {
             release: { info in info.map { Unmanaged<Listener>.fromOpaque($0).release() } },
             copyDescription: nil
         )
-        let callback: FSEventStreamCallback = { _, info, _, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let paths = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-            Unmanaged<Listener>.fromOpaque(info).takeUnretainedValue().receive(paths)
+            Unmanaged<Listener>.fromOpaque(info).takeUnretainedValue()
+                .receive(paths, flags: Array(UnsafeBufferPointer(start: flags, count: count)))
         }
         guard let stream = FSEventStreamCreate(
             nil, callback, &context, [path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3,
@@ -82,7 +83,7 @@ public final class FolderWatcher {
         self.stream = stream
     }
 
-    private final class Listener {
+    final class Listener {
         let prefix: String
         let onChange: () -> Void
 
@@ -92,7 +93,10 @@ public final class FolderWatcher {
         }
 
         /// Events arrive for the whole tree; only the folder's own entries matter.
-        func receive(_ paths: [String]) {
+        func receive(_ paths: [String], flags: [FSEventStreamEventFlags]) {
+            // Events were dropped, so what changed is unknown.
+            let mustRescan = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs)
+            if flags.contains(where: { $0 & mustRescan != 0 }) { return onChange() }
             let isOwnEntry = { [prefix] (path: String) in
                 path.hasPrefix(prefix) && !path.utf8.dropFirst(prefix.utf8.count).contains(UInt8(ascii: "/"))
             }
