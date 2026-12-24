@@ -45,9 +45,10 @@ final class FileCellTests: XCTestCase {
         editor.string = "c.txt"
         window.makeFirstResponder(list.table)
         XCTAssertEqual(renamed, ["a.txt -> c.txt"])
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
         XCTAssertFalse(list.isRenaming)
-        XCTAssertTrue(try cell("name", 0).subviews.isEmpty)
+        let nameCell = try cell("name", 0)
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in nameCell.subviews.isEmpty }, object: nil)
+        wait(for: [removed], timeout: 5)
         XCTAssertEqual(try cell("name", 0).text, "a.txt")
     }
 
