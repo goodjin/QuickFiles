@@ -16,12 +16,14 @@ final class OperationRunner {
     private(set) var isBusy = false
     /// Only transfers take long; anything else is worth waiting for instead of refusing the next action.
     private var isTransferring = false
+    /// While a question about an action is open, later actions wait so that they stay behind it.
+    private var isAsking = false
     private var waiting: [() -> Void] = []
     /// What is running right now, e.g. "正在拷贝 2/10：照片".
     private(set) var status: String?
 
-    var undoTitle: String? { isBusy ? nil : history.undoTitle }
-    var redoTitle: String? { isBusy ? nil : history.redoTitle }
+    var undoTitle: String? { isBusy || isAsking ? nil : history.undoTitle }
+    var redoTitle: String? { isBusy || isAsking ? nil : history.redoTitle }
 
     func cancel() { cancellation.cancel() }
 
@@ -70,7 +72,7 @@ final class OperationRunner {
     }
 
     func undo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
-        guard !isBusy, let entry = history.takeUndo() else { return NSSound.beep() }
+        guard !isBusy, !isAsking, let entry = history.takeUndo() else { return NSSound.beep() }
         run("正在撤销\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
             completion: { [self] result in
                 history.finishedUndo(entry.title, result)
@@ -79,7 +81,7 @@ final class OperationRunner {
     }
 
     func redo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
-        guard !isBusy, let entry = history.takeRedo() else { return NSSound.beep() }
+        guard !isBusy, !isAsking, let entry = history.takeRedo() else { return NSSound.beep() }
         run("正在重做\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
             completion: { [self] result in
                 history.finishedRedo(entry.title, result)
@@ -93,7 +95,7 @@ final class OperationRunner {
         _ status: String, _ window: NSWindow?, isTransfer: Bool = false, work: @escaping Work,
         completion: @escaping (OperationResult) -> Void
     ) {
-        if isBusy, !isTransferring {
+        if isAsking || isBusy && !isTransferring {
             // E.g. "新建文件夹" clicked while a name is being edited: that rename has only just started.
             waiting.append { [self] in run(status, window, isTransfer: isTransfer, work: work, completion: completion) }
             return
@@ -118,6 +120,18 @@ final class OperationRunner {
                 if result.failures.isEmpty { next.forEach { $0() } }
                 report(result.failures, in: window)
             }
+        }
+    }
+
+    /// Runs `action` if the answer is yes. Whatever was started in the meantime follows either way.
+    func ask(_ question: (_ answer: @escaping (Bool) -> Void) -> Void, then action: @escaping () -> Void) {
+        isAsking = true
+        question { [self] confirmed in
+            isAsking = false
+            let later = waiting
+            waiting = []
+            if confirmed { action() }
+            if isBusy, !isTransferring { waiting += later } else { later.forEach { $0() } }
         }
     }
 
@@ -170,7 +184,7 @@ final class OperationRunner {
         alert.informativeText = "名称以“.”开头的项目默认不显示，按 ⇧⌘. 可以显示隐藏文件。"
         alert.addButton(withTitle: "仍然改名")
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-        present(alert, in: window) { if $0 == .alertFirstButtonReturn { proceed() } }
+        ask({ answer in present(alert, in: window) { answer($0 == .alertFirstButtonReturn) } }, then: proceed)
     }
 
     private func present(_ alert: NSAlert, in window: NSWindow?, then handler: @escaping (NSApplication.ModalResponse) -> Void) {
