@@ -44,6 +44,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var isClosing = false
     private var sidebarItem: NSSplitViewItem!
     private var observers: [NSObjectProtocol] = []
+    private var focusObservation: NSKeyValueObservation?
 
     private lazy var keyBar = KeyBarView([
         .init(key: "↩", title: "重命名", action: #selector(renameSelection(_:))),
@@ -105,6 +106,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                 forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
             ) { [weak self] _ in self?.updateWindowButtonsInset() },
         ]
+        focusObservation = window.observe(\.firstResponder) { [weak self] _, _ in self?.updateKeyBar() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
