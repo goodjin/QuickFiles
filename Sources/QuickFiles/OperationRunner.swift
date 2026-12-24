@@ -63,8 +63,8 @@ final class OperationRunner {
         let hasFolder = conflicts.contains { FileSystem.isDirectory(folder.appendingPathComponent($0.lastPathComponent)) }
         askAboutConflicts(conflicts, hasFolder: hasFolder, in: window) { [self] policy in
             run("正在\(verb)…", window, work: { [self] operations, cancellation in
-                operations.transfer(sources, into: folder, kind: kind, policy: policy, cancellation: cancellation,
-                                    progress: progress("正在\(verb)", cancellation))
+                operations.transfer(sources, into: folder, kind: kind, policy: policy, confirmed: conflicts,
+                                    cancellation: cancellation, progress: progress("正在\(verb)", cancellation))
             }, completion: { [self] result in
                 history.record(title, result.changes)
                 completion(result)
@@ -169,7 +169,10 @@ final class OperationRunner {
 
     private func report(_ failures: [FileFailure], in window: NSWindow?) {
         guard let first = failures.first else { return }
-        if failures.count == 1 { return showAlert("操作没有完成。", first.message, in: window) }
+        if failures.count == 1 {
+            let name = first.url.path == "/" ? "操作" : "“\(first.url.lastPathComponent)”"
+            return showAlert("\(name)没有完成。", first.message, in: window)
+        }
         let lines = failures.prefix(5).map { "\($0.url.lastPathComponent)：\($0.message)" }
         showAlert("有 \(failures.count) 项没有完成。", lines.joined(separator: "\n"), in: window)
     }

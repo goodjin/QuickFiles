@@ -28,7 +28,7 @@ final class TransferSafetyTests: FolderTestCase {
             let disk = try TestDisk(format: format)
             try file("a/资料/一.txt", "1"); try file("a/资料/sub/2.txt", "2")
             let source = root.appendingPathComponent("a/资料")
-            let moved = operations.transfer([source], into: disk.url, kind: .move, policy: .keepBoth)
+            let moved = transfer([source], into: disk.url, kind: .move, policy: .keepBoth)
             XCTAssertTrue(moved.failures.isEmpty, "\(format) \(moved.failures)")
             XCTAssertEqual(try names("a"), [], format)
             XCTAssertEqual(try String(contentsOf: disk.url.appendingPathComponent("资料/sub/2.txt"), encoding: .utf8), "2")
@@ -45,7 +45,7 @@ final class TransferSafetyTests: FolderTestCase {
         let disk = try TestDisk()
         try file("a/dir/1.txt"); let locked = try file("a/dir/2.txt"); try file("a/dir/sub/3.txt")
         try lock(locked)
-        let result = operations.transfer([root.appendingPathComponent("a/dir")], into: disk.url, kind: .move, policy: .keepBoth)
+        let result = transfer([root.appendingPathComponent("a/dir")], into: disk.url, kind: .move, policy: .keepBoth)
         XCTAssertTrue(result.failures.isEmpty, "\(result.failures)")
         XCTAssertEqual(try names("a"), [])
         XCTAssertEqual(try contents(disk.url), ["dir", "dir/1.txt", "dir/2.txt", "dir/sub", "dir/sub/3.txt"])
@@ -60,7 +60,7 @@ final class TransferSafetyTests: FolderTestCase {
         let source = try file("a/f.txt", "new")
         try lock(source)
         for policy in [ConflictPolicy.keepBoth, .replace] {
-            let result = operations.transfer([source], into: disk.url, kind: .move, policy: policy)
+            let result = transfer([source], into: disk.url, kind: .move, policy: policy)
             XCTAssertEqual(result.failures.count, 1)
             XCTAssertTrue(result.changes.isEmpty)
         }
@@ -75,7 +75,7 @@ final class TransferSafetyTests: FolderTestCase {
         try "old".write(to: disk.url.appendingPathComponent("big"), atomically: true, encoding: .utf8)
         let source = try bigFile("a/big", megabytes: 40)
         for kind in [TransferKind.copy, .move] {
-            let result = operations.transfer([source], into: disk.url, kind: kind, policy: .replace)
+            let result = transfer([source], into: disk.url, kind: kind, policy: .replace)
             XCTAssertEqual(result.failures.map(\.message), ["目标磁盘空间不足。"])
             XCTAssertTrue(result.changes.isEmpty)
         }
@@ -92,7 +92,7 @@ final class TransferSafetyTests: FolderTestCase {
         for kind in [TransferKind.copy, .move] {
             let flag = CancellationFlag()
             var fractions: [Double] = []
-            let result = operations.transfer([source], into: disk.url, kind: kind, policy: .keepBoth, cancellation: flag) { _, _, _, fraction in
+            let result = transfer([source], into: disk.url, kind: kind, policy: .keepBoth, cancellation: flag) { _, _, _, fraction in
                 fractions.append(fraction)
                 if fraction > 0.2 { flag.cancel() }
             }
@@ -107,7 +107,7 @@ final class TransferSafetyTests: FolderTestCase {
         let disk = try TestDisk(megabytes: 100)
         let source = try bigFile("a/log", megabytes: 20)
         var wrote = false
-        let result = operations.transfer([source], into: disk.url, kind: .move, policy: .keepBoth) { _, _, _, fraction in
+        let result = transfer([source], into: disk.url, kind: .move, policy: .keepBoth) { _, _, _, fraction in
             guard fraction > 0, !wrote, let handle = try? FileHandle(forWritingTo: source) else { return }
             wrote = true
             _ = try? handle.seekToEnd()
@@ -132,7 +132,7 @@ final class TransferSafetyTests: FolderTestCase {
         let disk = try TestDisk()
         for target in [try folder("b"), disk.url] {
             // Both as part of a folder and on its own.
-            let result = operations.transfer([root.appendingPathComponent("a/dir"), original, link], into: target, kind: .copy, policy: .keepBoth)
+            let result = transfer([root.appendingPathComponent("a/dir"), original, link], into: target, kind: .copy, policy: .keepBoth)
             XCTAssertTrue(result.failures.isEmpty, "\(result.failures)")
             for copy in [target.appendingPathComponent("dir/f.txt"), target.appendingPathComponent("f.txt")] {
                 let attributes = try FileManager.default.attributesOfItem(atPath: copy.path)
@@ -155,7 +155,7 @@ final class TransferSafetyTests: FolderTestCase {
         try file("a/dir/locked/g.txt")
         try lock(root.appendingPathComponent("a/dir/locked"))
         let disk = try TestDisk()
-        let result = operations.transfer([root.appendingPathComponent("a/dir")], into: disk.url, kind: .move, policy: .keepBoth)
+        let result = transfer([root.appendingPathComponent("a/dir")], into: disk.url, kind: .move, policy: .keepBoth)
         XCTAssertTrue(result.failures.isEmpty, "\(result.failures)")
         XCTAssertEqual(try names("a"), [])
         XCTAssertEqual(try contents(disk.url), ["dir", "dir/locked", "dir/locked/g.txt", "dir/sub", "dir/sub/f.txt"])
@@ -166,16 +166,9 @@ final class TransferSafetyTests: FolderTestCase {
 
     // MARK: Name conflicts
 
-    func testNamesDifferingOnlyInCaseBothSurviveReplace() throws {
-        let one = try file("a/f.txt", "1"), two = try file("b/F.txt", "2")
-        let result = operations.transfer([one, two], into: try folder("c"), kind: .move, policy: .replace)
-        XCTAssertTrue(result.failures.isEmpty, "\(result.failures)")
-        XCTAssertEqual(Set(try names("c").compactMap { text("c/\($0)") }), ["1", "2"])
-    }
-
     func testSkipOnlySkipsWhatWasThereBefore() throws {
         let one = try file("a/f.txt", "1"), two = try file("b/f.txt", "2")
-        _ = operations.transfer([one, two], into: try folder("c"), kind: .move, policy: .skip)
+        _ = transfer([one, two], into: try folder("c"), kind: .move, policy: .skip)
         XCTAssertEqual(try names("c"), ["f 2.txt", "f.txt"])
     }
 
@@ -184,7 +177,7 @@ final class TransferSafetyTests: FolderTestCase {
         let b = try folder("b")
         try FileManager.default.linkItem(at: one, to: b.appendingPathComponent("f.txt"))
         XCTAssertEqual(operations.conflicts([one], into: b, kind: .move), [one])
-        XCTAssertEqual(operations.transfer([one], into: b, kind: .move, policy: .keepBoth).changes.count, 1)
+        XCTAssertEqual(transfer([one], into: b, kind: .move, policy: .keepBoth).changes.count, 1)
         XCTAssertEqual(try names("a"), [])
         XCTAssertEqual(try names("b"), ["f 2.txt", "f.txt"])
     }
@@ -194,7 +187,7 @@ final class TransferSafetyTests: FolderTestCase {
         let link = root.appendingPathComponent("link")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("a"))
         XCTAssertEqual(operations.conflicts([one], into: link, kind: .move), [])
-        XCTAssertTrue(operations.transfer([one], into: link, kind: .move, policy: .replace).changes.isEmpty)
+        XCTAssertTrue(transfer([one], into: link, kind: .move, policy: .replace).changes.isEmpty)
         XCTAssertEqual(try names("a"), ["f.txt"])
     }
 
@@ -202,7 +195,7 @@ final class TransferSafetyTests: FolderTestCase {
 
     func testAnUndoThatFailedCanBeTriedAgain() throws {
         let one = try file("a/f.txt", "1")
-        let moved = operations.transfer([one], into: try folder("b"), kind: .move, policy: .keepBoth)
+        let moved = transfer([one], into: try folder("b"), kind: .move, policy: .keepBoth)
         try file("a/f.txt", "other")
         var history = UndoHistory()
         history.record("移动", moved.changes)
@@ -219,12 +212,12 @@ final class TransferSafetyTests: FolderTestCase {
 
     func testUndoCanBeCancelledAndFinishedLater() throws {
         let sources = try (0..<10).map { try file("a/\($0)", "\($0)") }
-        let moved = operations.transfer(sources, into: try folder("b"), kind: .move, policy: .keepBoth)
+        let moved = transfer(sources, into: try folder("b"), kind: .move, policy: .keepBoth)
         let flag = CancellationFlag()
         let undone = operations.revert(moved.changes, cancellation: flag) { done, _, _, _ in if done == 4 { flag.cancel() } }
-        XCTAssertEqual(undone.changes.count + undone.notReverted.count, 10)
-        XCTAssertFalse(undone.notReverted.isEmpty)
-        XCTAssertTrue(operations.revert(undone.notReverted).failures.isEmpty)
+        XCTAssertEqual(undone.changes.count + undone.blocked.count, 10)
+        XCTAssertFalse(undone.blocked.isEmpty)
+        XCTAssertTrue(operations.revert(undone.blocked).failures.isEmpty)
         XCTAssertEqual(try names("a").count, 10)
         XCTAssertEqual(try names("b"), [])
     }

@@ -23,14 +23,14 @@ public struct UndoHistory {
     public mutating func takeUndo() -> Entry? { undoStack.popLast() }
     public mutating func takeRedo() -> Entry? { redoStack.popLast() }
 
-    /// Call once an undone entry has been reverted. Whatever could not be reverted stays undoable.
+    /// Call with the outcome of reverting an entry. What was blocked stays available for another try.
     public mutating func finishedUndo(_ title: String, _ result: OperationResult) {
+        if !result.blocked.isEmpty { undoStack.append(Entry(title: title, changes: result.blocked)) }
         if !result.changes.isEmpty { redoStack.append(Entry(title: title, changes: result.changes)) }
-        if !result.notReverted.isEmpty { undoStack.append(Entry(title: title, changes: result.notReverted)) }
     }
 
     public mutating func finishedRedo(_ title: String, _ result: OperationResult) {
+        if !result.blocked.isEmpty { redoStack.append(Entry(title: title, changes: result.blocked)) }
         if !result.changes.isEmpty { undoStack.append(Entry(title: title, changes: result.changes)) }
-        if !result.notReverted.isEmpty { redoStack.append(Entry(title: title, changes: result.notReverted)) }
     }
 }

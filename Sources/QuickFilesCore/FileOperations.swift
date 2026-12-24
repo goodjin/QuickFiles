@@ -30,8 +30,8 @@ public struct OperationResult {
     /// Where the affected items ended up, for selecting them afterwards.
     public var results: [URL] = []
     public var failures: [FileFailure] = []
-    /// Undo only: changes that are still in place because undoing them failed or was cancelled.
-    public var notReverted: [FileChange] = []
+    /// Changes a revert left in place because it failed or was cancelled, worth trying again later.
+    public var blocked: [FileChange] = []
 
     public init() {}
 }
@@ -150,15 +150,19 @@ public final class FileOperations {
             source.deletingLastPathComponent(), target.deletingLastPathComponent())
     }
 
+    /// Only `confirmed` sources may replace or be skipped. Any other collision appeared after the
+    /// user was asked, so both items are kept.
     public func transfer(
         _ sources: [URL],
         into folder: URL,
         kind: TransferKind,
         policy: ConflictPolicy,
+        confirmed: [URL],
         cancellation: CancellationFlag = CancellationFlag(),
         progress: @escaping Progress = { _, _, _, _ in }
     ) -> OperationResult {
         var result = OperationResult()
+        let confirmed = Set(confirmed)
         let sourceFolders = Set(sources.map { $0.deletingLastPathComponent() })
         var placed: Set<FileSystem.Identity> = []
         for (index, source) in sources.enumerated() {
@@ -177,9 +181,8 @@ public final class FileOperations {
                 } else if FileSystem.isDescendant(folder, of: source) {
                     throw FileOperationError.intoItself
                 } else if let existing = FileSystem.identity(target) {
-                    // The user was only asked about items that were there before, so one this batch
-                    // just put there is neither replaced nor a reason to skip.
-                    switch placed.contains(existing) ? .keepBoth : policy {
+                    // An item this same batch just put there is neither replaced nor a reason to skip.
+                    switch confirmed.contains(source) && !placed.contains(existing) ? policy : .keepBoth {
                     case .skip:
                         continue
                     case .keepBoth:
@@ -325,13 +328,13 @@ public final class FileOperations {
                     result.results.append(original)
                 }
             } catch FileOperationError.cancelled {
-                result.notReverted.insert(change, at: 0)
+                result.blocked.insert(change, at: 0)
             } catch FileOperationError.originalNotDeleted {
                 result.failures.append(FileFailure(
                     url: change.primaryURL, message: FileOperationError.originalNotDeleted.localizedDescription))
             } catch {
                 // What no longer exists can never be undone; anything else is worth another try later.
-                if case FileOperationError.missing = error {} else { result.notReverted.insert(change, at: 0) }
+                if case FileOperationError.missing = error {} else { result.blocked.insert(change, at: 0) }
                 result.failures.append(FileFailure(url: change.primaryURL, message: error.localizedDescription))
             }
         }

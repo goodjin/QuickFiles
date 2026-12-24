@@ -187,6 +187,8 @@ final class FileListViewController: NSViewController {
         editingRow = row
         renameWasCancelled = false
         field.isEditable = true
+        // Labels are created with this off, which leaves typing without undo.
+        field.cell?.allowsUndo = true
         field.stringValue = items[row].name
         guard view.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() else {
             field.isEditable = false
@@ -215,6 +217,7 @@ final class FileListViewController: NSViewController {
         case 48: onSwitchPane()
         case 49: onQuickLook()
         case 51: onUp()
+        case 53 where OperationRunner.shared.isBusy: OperationRunner.shared.cancel()
         default: return false
         }
         return true

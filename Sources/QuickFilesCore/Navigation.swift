@@ -17,6 +17,13 @@ public struct NavigationHistory {
         current = url
     }
 
+    /// Swaps out a folder that no longer exists, so that going back does not return to it.
+    public mutating func replaceCurrent(with url: URL) {
+        current = url
+        while back.last?.path == url.path { back.removeLast() }
+        while forward.last?.path == url.path { forward.removeLast() }
+    }
+
     public mutating func goBack() {
         guard let previous = back.popLast() else { return }
         forward.append(current)

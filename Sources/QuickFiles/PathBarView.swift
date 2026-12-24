@@ -183,11 +183,10 @@ final class PathBarView: NSView, NSTextFieldDelegate {
 
     private func confirm() {
         refreshSuggestionsIfNeeded()
-        let text = field.stringValue
         let typed = typedDestination
         let suggestion = panel.selected.map(PathJump.Destination.folder)
-        let typedFirst = PathJump.isPath(PathJump.clean(text)) && !panel.wasNavigated
-        guard let destination = typedFirst ? typed ?? suggestion : suggestion ?? typed else {
+        // What was typed in full wins, unless the user picked a suggestion with the arrow keys.
+        guard let destination = panel.wasNavigated ? suggestion ?? typed : typed ?? suggestion else {
             return NSSound.beep()
         }
         go(destination)

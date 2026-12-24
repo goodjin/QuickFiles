@@ -22,6 +22,15 @@ class FolderTestCase: XCTestCase {
         try FileCopier.remove(root)
     }
 
+    /// Transfers with every collision confirmed, as when the user answers the dialog.
+    func transfer(
+        _ sources: [URL], into folder: URL, kind: TransferKind, policy: ConflictPolicy,
+        cancellation: CancellationFlag = CancellationFlag(), progress: @escaping FileOperations.Progress = { _, _, _, _ in }
+    ) -> OperationResult {
+        operations.transfer(sources, into: folder, kind: kind, policy: policy, confirmed: sources,
+                            cancellation: cancellation, progress: progress)
+    }
+
     @discardableResult
     func folder(_ path: String) throws -> URL {
         let url = root.appendingPathComponent(path)
