@@ -53,6 +53,25 @@ final class FewerStepsTests: XCTestCase {
         }
     }
 
+    func testUndoingAnEditOfTheExtensionForgetsIt() throws {
+        let name = "未命名.txt"
+        let pane = try pane(with: [name])
+        pane.reload(selecting: [root.appendingPathComponent(name)]) { $0.renameSelected(isNew: true) }
+        wait("the name being edited") { pane.list.isRenaming }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        let stem = editor.selectedRange()
+        editor.setSelectedRange(NSRange(location: stem.length, length: 4))
+        editor.deleteBackward(nil)
+        XCTAssertEqual(editor.string, "未命名")
+        editor.undoManager?.undo()
+        XCTAssertEqual(editor.string, name)
+
+        editor.setSelectedRange(stem)
+        editor.insertText("notes.md", replacementRange: stem)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        wait("the new name") { pane.selectedItems.map(\.name) == ["notes.md"] && !pane.list.isRenaming }
+    }
+
     func testDropOnSidebarFolderMovesFilesIntoIt() throws {
         let file = root.appendingPathComponent("file.txt"), target = root.appendingPathComponent("target", isDirectory: true)
         try Data("x".utf8).write(to: file)

@@ -38,6 +38,8 @@ final class FileListViewController: NSViewController {
     private var isNamingNew = false
     /// The user typed the end of the name themselves, so an extension there is meant.
     private var hasTypedExtension = false
+    /// What the field held while the suggested extension was untouched, which undo can bring back.
+    private var namesBeforeExtension: Set<String> = []
     private var pendingItems: [FileItem]?
     private var lastTyped: TimeInterval = 0
     private var fittedWidth: CGFloat = 0
@@ -238,6 +240,7 @@ final class FileListViewController: NSViewController {
         renameWasCancelled = false
         isNamingNew = isNew
         hasTypedExtension = false
+        namesBeforeExtension = [items[row].name]
         field.isEditable = true
         // Labels are created with this off, which leaves typing without undo.
         field.cell?.allowsUndo = true
@@ -293,10 +296,16 @@ extension FileListViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ notification: Notification) {
         guard isNamingNew, let row = editingRow, let field = notification.object as? NSTextField,
               let editor = field.currentEditor() else { return }
+        let typed = field.stringValue, undoManager = editor.undoManager
+        if undoManager?.isUndoing == true || undoManager?.isRedoing == true {
+            hasTypedExtension = !namesBeforeExtension.contains(typed)
+            return
+        }
         let ext = "." + FileNaming.split(items[row].name, isFolder: items[row].isFolder).ext
         // Typing before the suggested extension leaves the cursor in front of it.
-        let start = (field.stringValue as NSString).length - (ext as NSString).length
-        if !field.stringValue.hasSuffix(ext) || editor.selectedRange.location > start { hasTypedExtension = true }
+        let start = (typed as NSString).length - (ext as NSString).length
+        if !typed.hasSuffix(ext) || editor.selectedRange.location > start { hasTypedExtension = true }
+        if !hasTypedExtension { namesBeforeExtension.insert(typed) }
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
