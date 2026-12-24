@@ -237,15 +237,13 @@ final class FileListViewController: NSViewController {
         guard table.selectedRowIndexes.count == 1, !isRenaming else { return }
         let row = table.selectedRow
         table.scrollRowToVisible(row)
-        guard let field = nameField(row) else { return }
+        guard let cell = nameCell(row) else { return }
+        let field = cell.beginEditing()
+        field.delegate = self
         editingRow = row
         renameWasCancelled = false
-        field.isEditable = true
-        // Labels are created with this off, which leaves typing without undo.
-        field.cell?.allowsUndo = true
-        field.stringValue = items[row].name
         guard view.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() else {
-            field.isEditable = false
+            cell.endEditing(field)
             editingRow = nil
             return
         }
@@ -253,8 +251,8 @@ final class FileListViewController: NSViewController {
         editor.selectedRange = NSRange(location: 0, length: (stem as NSString).length)
     }
 
-    private func nameField(_ row: Int) -> NSTextField? {
-        (table.view(atColumn: table.column(withIdentifier: .init("name")), row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
+    private func nameCell(_ row: Int) -> FileCell? {
+        table.view(atColumn: table.column(withIdentifier: .init("name")), row: row, makeIfNecessary: true) as? FileCell
     }
 
     private func cancelRename() {
@@ -295,12 +293,14 @@ extension FileListViewController: NSTextFieldDelegate {
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let row = editingRow, let field = notification.object as? NSTextField else { return }
         editingRow = nil
-        field.isEditable = false
         let item = items[row]
         let name = field.stringValue
         field.stringValue = item.name
         let newItems = pendingItems
         pendingItems = nil
+
+        // The window is still using the field at this point.
+        DispatchQueue.main.async { (field.superview as? FileCell)?.endEditing(field) }
 
         // Return and Tab leave focus nowhere useful; a click elsewhere has already chosen its own target.
         let movement = notification.userInfo?["NSTextMovement"] as? Int
@@ -322,48 +322,20 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         guard let column, items.indices.contains(row) else { return nil }
-        let item = items[row]
-        if column.identifier.rawValue == "name" {
-            let cell = IconCellView.make(in: tableView)
-            cell.imageView?.image = item.url.icon(size: 16)
-            cell.textField?.stringValue = item.name
-            cell.textField?.isEditable = false
-            cell.textField?.delegate = self
+        let item = items[row], cell = FileCell.make(in: tableView, column: column)
+        switch column.identifier.rawValue {
+        case "name":
+            cell.show(item.name, icon: FileIcons.icon(for: item))
             let isDimmed = item.isHidden || FileClipboard.isCut && cutPaths.contains(item.url.path)
             cell.alphaValue = isDimmed ? 0.5 : 1
-            return cell
-        }
-        let identifier = NSUserInterfaceItemIdentifier("detail-\(column.identifier.rawValue)")
-        let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView
-            ?? makeDetailCell(identifier, alignment: column.identifier.rawValue == "size" ? .right : .left)
-        switch column.identifier.rawValue {
-        case "modified": cell.textField?.stringValue = item.modified.map(Self.dateFormatter.string) ?? "—"
-        case "size": cell.textField?.stringValue = item.size.map { Self.sizeFormatter.string(fromByteCount: $0) } ?? "—"
-        default: cell.textField?.stringValue = item.kind
+        case "modified": cell.show(item.modified.map(Self.dateFormatter.string) ?? "—")
+        case "size": cell.show(item.size.map { Self.sizeFormatter.string(fromByteCount: $0) } ?? "—")
+        default: cell.show(item.kind)
         }
         return cell
     }
 
     private var cutPaths: Set<String> { Set(FileClipboard.urls.map(\.path)) }
-
-    private func makeDetailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NSTableCellView {
-        let cell = NSTableCellView()
-        cell.identifier = identifier
-        let label = NSTextField(labelWithString: "")
-        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        label.textColor = .secondaryLabelColor
-        label.alignment = alignment
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(label)
-        cell.textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
-        return cell
-    }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         if table.selectedRow >= 0 { resumeRow = nil }
