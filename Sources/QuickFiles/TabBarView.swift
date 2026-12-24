@@ -83,12 +83,18 @@ private final class TabItemView: FillView {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        // Below the window's own resistance (500), so that crowded tabs shrink instead of widening the window.
+        let labelEnd = label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24)
+        labelEnd.priority = .init(480)
+        let labelLimit = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
+        labelLimit.priority = .init(490)
         NSLayoutConstraint.activate([
+            labelEnd,
+            labelLimit,
             close.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             close.centerYAnchor.constraint(equalTo: centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 18),
             label.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityElement(true)

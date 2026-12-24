@@ -53,7 +53,7 @@ final class FileListViewController: NSViewController {
         table.headerView = QuietHeaderView(frame: table.headerView?.frame ?? .zero)
         updateSortIndicator()
         table.allowsMultipleSelection = true
-        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.columnAutoresizingStyle = .noColumnAutoresizing
         table.dataSource = self
         table.delegate = self
         table.target = self
@@ -111,11 +111,14 @@ final class FileListViewController: NSViewController {
         for column in table.tableColumns {
             column.isHidden = width < Self.widthsNeeded[column.identifier.rawValue, default: 0]
         }
+        // Columns can be reordered, so the name is not always first.
+        guard let name = table.tableColumn(withIdentifier: .init("name")),
+              let first = table.tableColumns.firstIndex(where: { !$0.isHidden }) else { return }
         let visible = table.tableColumns.filter { !$0.isHidden }
-        let others = visible.dropFirst().reduce(0) { $0 + $1.width }
+        let others = visible.reduce(0) { $1 === name ? $0 : $0 + $1.width }
         let spacing = table.intercellSpacing.width * CGFloat(visible.count)
-        let insets = (table.rect(ofColumn: 0).minX) * 2
-        table.tableColumns[0].width = max(table.tableColumns[0].minWidth, width - others - spacing - insets)
+        let insets = (table.rect(ofColumn: first).minX) * 2
+        name.width = max(name.minWidth, width - others - spacing - insets)
     }
 
     // MARK: Content
