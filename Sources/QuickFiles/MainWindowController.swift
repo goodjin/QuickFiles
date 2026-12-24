@@ -266,6 +266,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func undoFileOperation() { OperationRunner.shared.undo(in: window, completion: showResult) }
     func redoFileOperation() { OperationRunner.shared.redo(in: window, completion: showResult) }
 
+    @objc func cancelFileOperation(_ sender: Any?) { OperationRunner.shared.cancel() }
+
     private func showResult(_ result: OperationResult) { panes.forEach { $0.reload(selecting: result.results) } }
 
     // MARK: Going places
@@ -341,6 +343,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return selection.count == 1 && !isEditingText
         case #selector(paste(_:)), #selector(pasteMoving(_:)):
             return FileClipboard.hasFiles && !isEditingText
+        case #selector(cancelFileOperation(_:)):
+            return OperationRunner.shared.isBusy
         case #selector(goUp(_:)):
             return activePane.folder.path != "/" && !isEditingText
         case #selector(goBack(_:)):

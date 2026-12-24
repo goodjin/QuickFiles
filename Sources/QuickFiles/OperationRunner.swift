@@ -6,12 +6,13 @@ final class OperationRunner {
     static let shared = OperationRunner()
     static let didChange = Notification.Name("OperationRunnerDidChange")
 
-    typealias Work = (FileOperations, CancellationFlag, @escaping FileOperations.Progress) -> OperationResult
+    typealias Work = (FileOperations, CancellationFlag) -> OperationResult
 
     private let queue = DispatchQueue(label: "QuickFiles.operations", qos: .userInitiated)
     private let operations = FileOperations()
     private var history = UndoHistory()
     private var cancellation = CancellationFlag()
+    private var idleHandlers: [() -> Void] = []
 
     private(set) var isBusy = false
     /// Only transfers take long; anything else is worth waiting for instead of refusing the next action.
@@ -25,7 +26,14 @@ final class OperationRunner {
     var undoTitle: String? { isBusy || isAsking ? nil : history.undoTitle }
     var redoTitle: String? { isBusy || isAsking ? nil : history.redoTitle }
 
-    func cancel() { cancellation.cancel() }
+    func cancel() {
+        guard isBusy else { return }
+        cancellation.cancel()
+        update("正在取消…")
+    }
+
+    /// Calls `handler` once nothing is running any more.
+    func whenIdle(_ handler: @escaping () -> Void) { isBusy ? idleHandlers.append(handler) : handler() }
 
     // MARK: Actions
 
@@ -34,7 +42,7 @@ final class OperationRunner {
         work: @escaping (FileOperations) throws -> OperationResult,
         completion: @escaping (OperationResult) -> Void = { _ in }
     ) {
-        run(status, window, work: { operations, _, _ in
+        run(status, window, work: { operations, _ in
             do {
                 return try work(operations)
             } catch {
@@ -53,17 +61,15 @@ final class OperationRunner {
         completion: @escaping (OperationResult) -> Void = { _ in }
     ) {
         guard !sources.isEmpty else { return }
+        guard !isBusy else { return showBusy(in: window) }
         let verb = kind == .copy ? "拷贝" : "移动"
         let title = sources.count == 1 ? "\(verb)“\(sources[0].lastPathComponent)”" : "\(verb) \(sources.count) 项"
         let conflicts = operations.conflicts(sources, into: folder, kind: kind)
-        askAboutConflicts(conflicts, in: window) { [self] policy in
-            run("正在\(verb)…", window, isTransfer: true, work: { [self] operations, cancellation, _ in
+        let hasFolder = conflicts.contains { FileSystem.isDirectory(folder.appendingPathComponent($0.lastPathComponent)) }
+        askAboutConflicts(conflicts, hasFolder: hasFolder, in: window) { [self] policy in
+            run("正在\(verb)…", window, isTransfer: true, work: { [self] operations, cancellation in
                 operations.transfer(sources, into: folder, kind: kind, policy: policy, confirmed: conflicts,
-                                    cancellation: cancellation) {
-                    done, total, name in
-                    let text = total == 1 ? "正在\(verb)：\(name)" : "正在\(verb) \(done + 1)/\(total)：\(name)"
-                    DispatchQueue.main.async { self.update(text) }
-                }
+                                    cancellation: cancellation, progress: progress("正在\(verb)", cancellation))
             }, completion: { [self] result in
                 history.record(title, result.changes)
                 completion(result)
@@ -73,7 +79,9 @@ final class OperationRunner {
 
     func undo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
         guard !isBusy, !isAsking, let entry = history.takeUndo() else { return NSSound.beep() }
-        run("正在撤销\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes, disks: entry.disks) },
+        run("正在撤销\(entry.title)…", window, work: { [self] operations, cancellation in
+            operations.revert(entry.changes, disks: entry.disks, cancellation: cancellation, progress: progress("正在撤销", cancellation))
+        },
             completion: { [self] result in
                 history.finishedUndo(entry, result)
                 completion(result)
@@ -82,7 +90,9 @@ final class OperationRunner {
 
     func redo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
         guard !isBusy, !isAsking, let entry = history.takeRedo() else { return NSSound.beep() }
-        run("正在重做\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes, disks: entry.disks) },
+        run("正在重做\(entry.title)…", window, work: { [self] operations, cancellation in
+            operations.revert(entry.changes, disks: entry.disks, cancellation: cancellation, progress: progress("正在重做", cancellation))
+        },
             completion: { [self] result in
                 history.finishedRedo(entry, result)
                 completion(result)
@@ -101,7 +111,7 @@ final class OperationRunner {
             return
         }
         guard !isBusy else {
-            return showAlert("请等当前的文件操作完成。", "一次只能进行一个文件操作。", in: window)
+            return showBusy(in: window)
         }
         isBusy = true
         isTransferring = isTransfer
@@ -109,7 +119,7 @@ final class OperationRunner {
         cancellation = flag
         update(status)
         queue.async { [self] in
-            let result = work(operations, flag) { _, _, _ in }
+            let result = work(operations, flag)
             DispatchQueue.main.async { [self] in
                 isBusy = false
                 update(nil)
@@ -119,6 +129,10 @@ final class OperationRunner {
                 waiting = []
                 if result.failures.isEmpty { next.forEach { $0() } }
                 report(result.failures, in: window)
+                if isBusy { return }
+                let handlers = idleHandlers
+                idleHandlers = []
+                handlers.forEach { $0() }
             }
         }
     }
@@ -135,6 +149,25 @@ final class OperationRunner {
         }
     }
 
+    /// Turns progress into status text, a few times a second at most.
+    private func progress(_ verb: String, _ flag: CancellationFlag) -> FileOperations.Progress {
+        var last = Date.distantPast
+        return { [self] done, total, name, fraction in
+            guard Date().timeIntervalSince(last) > 0.1 else { return }
+            last = Date()
+            let count = total == 1 ? "" : " \(done + 1)/\(total)"
+            let percent = fraction > 0 ? "（\(Int(fraction * 100))%）" : ""
+            DispatchQueue.main.async { [self] in
+                guard flag === cancellation, !flag.isCancelled else { return }
+                update("\(verb)\(count)：\(name)\(percent)")
+            }
+        }
+    }
+
+    private func showBusy(in window: NSWindow?) {
+        showAlert("请等当前的文件操作完成。", "一次只能进行一个文件操作。", in: window)
+    }
+
     private func update(_ text: String?) {
         // A late progress message must not outlive its operation.
         status = isBusy ? text : nil
@@ -143,13 +176,14 @@ final class OperationRunner {
 
     // MARK: Alerts
 
-    private func askAboutConflicts(_ conflicts: [URL], in window: NSWindow?, then proceed: @escaping (ConflictPolicy) -> Void) {
+    private func askAboutConflicts(_ conflicts: [URL], hasFolder: Bool, in window: NSWindow?, then proceed: @escaping (ConflictPolicy) -> Void) {
         guard !conflicts.isEmpty else { return proceed(.keepBoth) }
         let alert = NSAlert()
         alert.messageText = conflicts.count == 1
             ? "这里已经有“\(conflicts[0].lastPathComponent)”。"
             : "这里已经有 \(conflicts.count) 个同名项目。"
         alert.informativeText = "选择“替换”时，原有项目会移到废纸篓，可以撤销。"
+            + (hasFolder ? "文件夹会整个替换，不会合并里面的内容。" : "")
         alert.addButton(withTitle: "保留两者")
         alert.addButton(withTitle: "替换")
         alert.addButton(withTitle: "跳过")
@@ -163,7 +197,10 @@ final class OperationRunner {
 
     private func report(_ failures: [FileFailure], in window: NSWindow?) {
         guard let first = failures.first else { return }
-        if failures.count == 1 { return showAlert("操作没有完成。", first.message, in: window) }
+        if failures.count == 1 {
+            let name = first.url.path == "/" ? "操作" : "“\(first.url.lastPathComponent)”"
+            return showAlert("\(name)没有完成。", first.message, in: window)
+        }
         let lines = failures.prefix(5).map { "\($0.url.lastPathComponent)：\($0.message)" }
         showAlert("有 \(failures.count) 项没有完成。", lines.joined(separator: "\n"), in: window)
     }

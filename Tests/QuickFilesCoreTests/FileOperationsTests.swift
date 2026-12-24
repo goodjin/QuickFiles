@@ -2,15 +2,6 @@ import XCTest
 @testable import QuickFilesCore
 
 final class FileOperationsTests: FolderTestCase {
-    /// Transfers with every collision confirmed, as when the user answers the dialog.
-    private func transfer(
-        _ sources: [URL], into folder: URL, kind: TransferKind, policy: ConflictPolicy,
-        cancellation: CancellationFlag = CancellationFlag(), progress: FileOperations.Progress = { _, _, _ in }
-    ) -> OperationResult {
-        operations.transfer(sources, into: folder, kind: kind, policy: policy, confirmed: sources,
-                            cancellation: cancellation, progress: progress)
-    }
-
     func testCreateNumbersNamesInsteadOfOverwriting() throws {
         let a = try folder("a")
         try file("a/新建文本.txt", "keep")
@@ -178,7 +169,7 @@ final class FileOperationsTests: FolderTestCase {
         for index in 0..<20 { try file("a/\(index)") }
         let b = try folder("b")
         let flag = CancellationFlag()
-        let result = transfer([source], into: b, kind: .copy, policy: .replace, cancellation: flag) { _, _, _ in
+        let result = transfer([source], into: b, kind: .copy, policy: .replace, cancellation: flag) { _, _, _, _ in
             flag.cancel()
         }
         XCTAssertTrue(result.changes.isEmpty)
@@ -315,6 +306,14 @@ final class FileOperationsTests: FolderTestCase {
                        Array(repeating: FileOperationError.diskMissing(disk).errorDescription, count: 3))
         XCTAssertEqual(result.blocked, changes)
         XCTAssertEqual(try names("a"), ["f.txt"])
+    }
+
+    func testDeletedItemDoesNotWaitForDisk() {
+        let gone = root.appendingPathComponent("gone.txt")
+        let there = URL(fileURLWithPath: "/Volumes/QuickFiles-\(UUID().uuidString)/gone.txt")
+        let result = operations.revert([.moved(from: there, to: gone)])
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertEqual(result.blocked, [])
     }
 
     func testUndoLeavesAnotherDiskWithTheSameNameAlone() throws {
