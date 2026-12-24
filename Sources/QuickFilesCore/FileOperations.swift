@@ -37,7 +37,7 @@ public struct OperationResult {
 }
 
 public enum FileOperationError: LocalizedError {
-    case intoItself, wouldDestroySource, alreadyExists(String), missing, cancelled
+    case intoItself, wouldDestroySource, alreadyExists(String), missing, folderMissing(String), cancelled
     case locked(String), folderNotWritable(String), notPermitted(String)
 
     public var errorDescription: String? {
@@ -46,6 +46,7 @@ public enum FileOperationError: LocalizedError {
         case .wouldDestroySource: return "要替换的文件夹里包含正在操作的项目。"
         case .alreadyExists(let name): return "“\(name)”已存在。"
         case .missing: return "项目已不存在。"
+        case .folderMissing(let name): return "文件夹“\(name)”已不存在。"
         case .cancelled: return "已取消。"
         case .locked(let name): return "“\(name)”已锁定。请先在访达的“显示简介”里取消锁定。"
         case .folderNotWritable(let name): return "你没有权限更改文件夹“\(name)”里的内容。"
@@ -251,7 +252,7 @@ public final class FileOperations {
             do {
                 switch change {
                 case .created(let url):
-                    guard FileSystem.exists(url) else { throw FileOperationError.missing }
+                    if FileSystem.isMissing(url) { throw FileOperationError.missing }
                     result.changes.append(.trashed(original: url, inTrash: try trash(url)))
                 case .moved(let from, let to):
                     try moveWithoutOverwriting(to, to: from)
@@ -263,7 +264,11 @@ public final class FileOperations {
                     result.results.append(original)
                 }
             } catch {
-                if case FileOperationError.missing = error {} else { result.blocked.insert(change, at: 0) }
+                switch error {
+                // Trying again cannot help, and would keep older changes from being undone.
+                case FileOperationError.missing, FileOperationError.folderMissing: break
+                default: result.blocked.insert(change, at: 0)
+                }
                 result.failures.append(FileFailure(url: change.primaryURL, message: error.localizedDescription))
             }
         }
@@ -271,7 +276,9 @@ public final class FileOperations {
     }
 
     private func moveWithoutOverwriting(_ source: URL, to target: URL) throws {
-        guard FileSystem.exists(source) else { throw FileOperationError.missing }
+        if FileSystem.isMissing(source) { throw FileOperationError.missing }
+        let folder = target.deletingLastPathComponent()
+        if FileSystem.isMissing(folder) { throw FileOperationError.folderMissing(folder.lastPathComponent) }
         if FileSystem.exists(target) {
             // "a" → "A" on a case-insensitive disk refers to one and the same file.
             guard FileSystem.isSameItem(source, target),
@@ -303,7 +310,7 @@ private func explainingPermissions<T>(of urls: [URL], _ body: () throws -> T) th
             for item in [url, folder] where FileSystem.isLocked(item) {
                 throw FileOperationError.locked(item.lastPathComponent)
             }
-            if access(folder.path, W_OK) != 0 { throw FileOperationError.folderNotWritable(folder.lastPathComponent) }
+            if access(folder.path, W_OK | X_OK) != 0 { throw FileOperationError.folderNotWritable(folder.lastPathComponent) }
         }
         throw FileOperationError.notPermitted(urls[0].lastPathComponent)
     }

@@ -87,6 +87,12 @@ public enum FileSystem {
         return lstat(url.path, &info) == 0
     }
 
+    /// Not the opposite of `exists`: an item inside a folder without access is neither.
+    static func isMissing(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) != 0 && [ENOENT, ENOTDIR].contains(errno)
+    }
+
     static func isLocked(_ url: URL) -> Bool {
         var info = stat()
         return lstat(url.path, &info) == 0 && info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE) != 0

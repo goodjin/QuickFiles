@@ -271,6 +271,41 @@ final class FileOperationsTests: FolderTestCase {
         XCTAssertEqual(try names("b"), ["old.txt"])
     }
 
+    func testUndoInsideInaccessibleFolderCanBeRetried() throws {
+        let a = try folder("a")
+        let created = try operations.createFile(named: "new.txt", in: a)
+        let renamed = try operations.rename(file("a/old.txt"), to: "renamed.txt")
+        let trashed = operations.moveToTrash([try file("a/f.txt", "kept")])
+        let changes = created.changes + renamed.changes + trashed.changes
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: a.path) }
+
+        for mode in [0o000, 0o666] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: a.path)
+            let result = operations.revert(changes)
+            XCTAssertEqual(result.failures.map(\.message),
+                           Array(repeating: FileOperationError.folderNotWritable("a").errorDescription, count: 3))
+            XCTAssertEqual(result.blocked, changes)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: a.path)
+        XCTAssertTrue(operations.revert(changes).failures.isEmpty)
+        XCTAssertEqual(try names("a"), ["f.txt", "old.txt"])
+    }
+
+    func testVanishedFolderDoesNotBlockOlderUndo() throws {
+        let renamed = try operations.rename(file("b/old.txt"), to: "new.txt")
+        let trashed = try file("a/f.txt")
+        var history = UndoHistory()
+        history.record("重命名", renamed.changes)
+        history.record("删除", operations.moveToTrash([trashed]).changes)
+        try FileManager.default.removeItem(at: trashed.deletingLastPathComponent())
+
+        let entry = try XCTUnwrap(history.takeUndo())
+        let result = operations.revert(entry.changes)
+        history.finishedUndo(entry.title, result)
+        XCTAssertEqual(result.failures.first?.message, FileOperationError.folderMissing("a").errorDescription)
+        XCTAssertEqual(history.undoTitle, "重命名")
+    }
+
     func testUndoOfVanishedItemIsNotKept() throws {
         let created = try operations.createFile(named: "f.txt", in: folder("a"))
         try FileManager.default.removeItem(at: created.results[0])
