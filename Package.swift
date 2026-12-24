@@ -14,5 +14,6 @@ let package = Package(
         ]),
         .executableTarget(name: "QuickFiles", dependencies: ["QuickFilesCore"]),
         .testTarget(name: "QuickFilesCoreTests", dependencies: ["QuickFilesCore"]),
+        .testTarget(name: "QuickFilesTests", dependencies: ["QuickFiles", "QuickFilesCore"]),
     ]
 )
