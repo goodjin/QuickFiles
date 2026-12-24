@@ -5,6 +5,14 @@ public enum FileChange: Equatable {
     case created(URL)
     case moved(from: URL, to: URL)
     case trashed(original: URL, inTrash: URL)
+
+    var urls: [URL] {
+        switch self {
+        case .created(let url): return [url]
+        case .moved(let from, let to): return [from, to]
+        case .trashed(let original, let inTrash): return [original, inTrash]
+        }
+    }
 }
 
 public enum ConflictPolicy {
@@ -47,7 +55,7 @@ public enum FileOperationError: LocalizedError {
         case .alreadyExists(let name): return "“\(name)”已存在。"
         case .missing: return "项目已不存在。"
         case .folderMissing(let name): return "文件夹“\(name)”已不存在。"
-        case .diskMissing(let name): return "磁盘“\(name)”没有连接。"
+        case .diskMissing(let name): return "原来的磁盘“\(name)”没有连接。"
         case .cancelled: return "已取消。"
         case .locked(let name): return "“\(name)”已锁定。请先在访达的“显示简介”里取消锁定。"
         case .folderNotWritable(let name): return "你没有权限更改文件夹“\(name)”里的内容。"
@@ -247,13 +255,15 @@ public final class FileOperations {
     // MARK: Undo
 
     /// Reverses `changes`. The returned changes can themselves be reverted, which is how redo works.
-    public func revert(_ changes: [FileChange]) -> OperationResult {
+    /// `disks` identifies the external disks they were made on, by name.
+    public func revert(_ changes: [FileChange], disks: [String: String] = [:]) -> OperationResult {
         var result = OperationResult()
         for change in changes.reversed() {
             do {
+                try change.urls.forEach { try requireDisk(of: $0, disks) }
                 switch change {
                 case .created(let url):
-                    try require(url, orThrow: .missing)
+                    if FileSystem.isMissing(url) { throw FileOperationError.missing }
                     result.changes.append(.trashed(original: url, inTrash: try trash(url)))
                 case .moved(let from, let to):
                     try moveWithoutOverwriting(to, to: from)
@@ -276,15 +286,19 @@ public final class FileOperations {
         return result
     }
 
-    private func require(_ url: URL, orThrow error: FileOperationError) throws {
-        guard FileSystem.isMissing(url) else { return }
-        throw FileSystem.disconnectedDisk(of: url).map(FileOperationError.diskMissing) ?? error
+    /// Another disk with the same name does not count.
+    private func requireDisk(of url: URL, _ disks: [String: String]) throws {
+        guard let name = FileSystem.diskName(of: url) else { return }
+        if FileSystem.isMissing(URL(fileURLWithPath: "/Volumes/\(name)"))
+            || disks[name] != nil && disks[name] != FileSystem.diskIdentifier(name) {
+            throw FileOperationError.diskMissing(name)
+        }
     }
 
     private func moveWithoutOverwriting(_ source: URL, to target: URL) throws {
-        try require(source, orThrow: .missing)
+        if FileSystem.isMissing(source) { throw FileOperationError.missing }
         let folder = target.deletingLastPathComponent()
-        try require(folder, orThrow: .folderMissing(folder.lastPathComponent))
+        if FileSystem.isMissing(folder) { throw FileOperationError.folderMissing(folder.lastPathComponent) }
         if FileSystem.exists(target) {
             // "a" → "A" on a case-insensitive disk refers to one and the same file.
             guard FileSystem.isSameItem(source, target),

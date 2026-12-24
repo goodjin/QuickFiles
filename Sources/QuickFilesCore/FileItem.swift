@@ -99,11 +99,15 @@ public enum FileSystem {
         return lstat(url.path, &info) != 0 && [ENOENT, ENOTDIR].contains(errno)
     }
 
-    /// The name of the external disk `url` is on, if that disk is not connected right now.
-    static func disconnectedDisk(of url: URL) -> String? {
+    /// The name of the external disk `url` is on.
+    static func diskName(of url: URL) -> String? {
         let parts = url.pathComponents
-        guard parts.count > 2, parts[1] == "Volumes" else { return nil }
-        return isMissing(URL(fileURLWithPath: "/Volumes/\(parts[2])")) ? parts[2] : nil
+        return parts.count > 2 && parts[1] == "Volumes" ? parts[2] : nil
+    }
+
+    /// Tells apart disks with the same name. Some, such as network shares, have no identifier.
+    static func diskIdentifier(_ name: String) -> String? {
+        try? URL(fileURLWithPath: "/Volumes/\(name)").resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
     }
 
     static func isLocked(_ url: URL) -> Bool {

@@ -73,18 +73,18 @@ final class OperationRunner {
 
     func undo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
         guard !isBusy, !isAsking, let entry = history.takeUndo() else { return NSSound.beep() }
-        run("正在撤销\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
+        run("正在撤销\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes, disks: entry.disks) },
             completion: { [self] result in
-                history.finishedUndo(entry.title, result)
+                history.finishedUndo(entry, result)
                 completion(result)
             })
     }
 
     func redo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
         guard !isBusy, !isAsking, let entry = history.takeRedo() else { return NSSound.beep() }
-        run("正在重做\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
+        run("正在重做\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes, disks: entry.disks) },
             completion: { [self] result in
-                history.finishedRedo(entry.title, result)
+                history.finishedRedo(entry, result)
                 completion(result)
             })
     }

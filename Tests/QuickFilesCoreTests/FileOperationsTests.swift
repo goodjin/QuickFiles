@@ -135,13 +135,13 @@ final class FileOperationsTests: FolderTestCase {
         try file("a/f.txt", "in the way")
 
         var entry = history.takeUndo()!
-        history.finishedUndo(entry.title, operations.revert(entry.changes))
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(history.undoTitle, "删除")
         XCTAssertNil(history.redoTitle)
 
         try FileManager.default.removeItem(at: url)
         entry = history.takeUndo()!
-        history.finishedUndo(entry.title, operations.revert(entry.changes))
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(text("a/f.txt"), "old")
         XCTAssertNil(history.undoTitle)
     }
@@ -222,17 +222,17 @@ final class FileOperationsTests: FolderTestCase {
         let blocker = try file("a/1.txt", "blocker")
 
         var entry = try XCTUnwrap(history.takeUndo())
-        history.finishedUndo(entry.title, operations.revert(entry.changes))
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(text("a/1.txt"), "blocker")
         XCTAssertEqual(text("a/2.txt"), "two")
 
         try FileManager.default.removeItem(at: blocker)
         entry = try XCTUnwrap(history.takeUndo())
-        history.finishedUndo(entry.title, operations.revert(entry.changes))
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(text("a/1.txt"), "one")
         XCTAssertNil(history.undoTitle)
 
-        while let entry = history.takeRedo() { history.finishedRedo(entry.title, operations.revert(entry.changes)) }
+        while let entry = history.takeRedo() { history.finishedRedo(entry, operations.revert(entry.changes)) }
         XCTAssertEqual(try names("a"), [])
     }
 
@@ -245,7 +245,7 @@ final class FileOperationsTests: FolderTestCase {
         func undo() throws -> OperationResult {
             let entry = try XCTUnwrap(history.takeUndo())
             let result = operations.revert(entry.changes)
-            history.finishedUndo(entry.title, result)
+            history.finishedUndo(entry, result)
             return result
         }
         func set(_ key: FileAttributeKey, _ value: Any, _ url: URL) throws {
@@ -301,7 +301,7 @@ final class FileOperationsTests: FolderTestCase {
 
         let entry = try XCTUnwrap(history.takeUndo())
         let result = operations.revert(entry.changes)
-        history.finishedUndo(entry.title, result)
+        history.finishedUndo(entry, result)
         XCTAssertEqual(result.failures.first?.message, FileOperationError.folderMissing("a").errorDescription)
         XCTAssertEqual(history.undoTitle, "重命名")
     }
@@ -315,6 +315,29 @@ final class FileOperationsTests: FolderTestCase {
                        Array(repeating: FileOperationError.diskMissing(disk).errorDescription, count: 3))
         XCTAssertEqual(result.blocked, changes)
         XCTAssertEqual(try names("a"), ["f.txt"])
+    }
+
+    func testUndoLeavesAnotherDiskWithTheSameNameAlone() throws {
+        // The startup disk is also listed in /Volumes, which makes it usable as an "external" one.
+        let disk = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: "/Volumes").first {
+            URL(fileURLWithPath: "/Volumes/\($0)").resolvingSymlinksInPath().path == "/"
+        })
+        let made = try file("a/f.txt")
+        let onDisk = URL(fileURLWithPath: "/Volumes/\(disk)\(made.path)")
+        var history = UndoHistory()
+        history.record("新建", [.created(onDisk)])
+        let entry = try XCTUnwrap(history.takeUndo())
+        XCTAssertNotNil(entry.disks[disk])
+
+        let result = operations.revert(entry.changes, disks: [disk: "another disk"])
+        XCTAssertEqual(result.blocked, entry.changes)
+        XCTAssertEqual(try names("a"), ["f.txt"])
+
+        history.finishedUndo(entry, result)
+        let retry = try XCTUnwrap(history.takeUndo())
+        XCTAssertEqual(retry.disks, entry.disks)
+        XCTAssertTrue(operations.revert(retry.changes, disks: retry.disks).failures.isEmpty)
+        XCTAssertEqual(try names("a"), [])
     }
 
     func testUndoOfVanishedItemIsNotKept() throws {
