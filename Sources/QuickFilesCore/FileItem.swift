@@ -15,8 +15,11 @@ public struct FileItem: Equatable {
         .contentModificationDateKey, .localizedTypeDescriptionKey, .isSymbolicLinkKey,
     ]
 
-    public init(url: URL) {
-        let values = try? url.resourceValues(forKeys: Self.resourceKeys)
+    public init(url: URL) { self.init(url: url, listedAs: url) }
+
+    /// `listedURL` is the same item as returned by a directory listing, which already carries its details.
+    init(url: URL, listedAs listedURL: URL) {
+        let values = try? listedURL.resourceValues(forKeys: Self.resourceKeys)
         self.url = url
         name = url.lastPathComponent
         if values?.isSymbolicLink == true {
@@ -54,7 +57,10 @@ public enum DirectoryLister {
                 at: folder.resolvingSymlinksInPath(),
                 includingPropertiesForKeys: Array(FileItem.resourceKeys)
             )
-            .map { FileItem(url: folder.appendingPathComponent($0.lastPathComponent)) }
+            .map {
+                let url = folder.appendingPathComponent($0.lastPathComponent, isDirectory: $0.hasDirectoryPath)
+                return FileItem(url: url, listedAs: $0)
+            }
             .filter { showHidden || !$0.isHidden }
     }
 
@@ -95,6 +101,29 @@ public enum FileSystem {
     public static func isBrowsableFolder(_ url: URL) -> Bool {
         let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
         return values?.isDirectory == true && values?.isPackage != true
+    }
+
+    /// A directory itself, not a link to one. Includes packages.
+    static func isRealDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+    }
+
+    struct Identity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    static func identity(_ url: URL) -> Identity? {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? Identity(device: info.st_dev, inode: info.st_ino) : nil
+    }
+
+    /// Like `isSameItem`, but a link to a folder counts as that folder.
+    static func isSameFolder(_ a: URL, _ b: URL) -> Bool {
+        var infoA = stat(), infoB = stat()
+        guard stat(a.path, &infoA) == 0, stat(b.path, &infoB) == 0 else { return false }
+        return infoA.st_dev == infoB.st_dev && infoA.st_ino == infoB.st_ino
     }
 
     public static func isSameItem(_ a: URL, _ b: URL) -> Bool {

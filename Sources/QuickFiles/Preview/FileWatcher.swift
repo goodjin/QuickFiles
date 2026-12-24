@@ -1,11 +1,11 @@
 import Foundation
 
-/// Reports when entries of one folder are added, removed or renamed.
-final class FolderWatcher {
+/// Reports when one file is written to, replaced or removed.
+final class FileWatcher {
     private let source: DispatchSourceFileSystemObject
 
-    init?(_ folder: URL, onChange: @escaping () -> Void) {
-        let descriptor = open(folder.path, O_EVTONLY)
+    init?(_ url: URL, onChange: @escaping () -> Void) {
+        let descriptor = open(url.path, O_EVTONLY | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: descriptor, eventMask: [.write, .delete, .rename, .revoke], queue: .main

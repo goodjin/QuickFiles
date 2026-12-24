@@ -19,7 +19,7 @@ final class PaneViewController: NSViewController {
     let pathBar = PathBarView()
     private let tabBar = TabBarView()
     private let statusLabel = NSTextField(labelWithString: "")
-    private lazy var cancelButton = NSButton.symbol("xmark.circle", "取消操作", target: self, action: #selector(cancelFileOperation))
+    private lazy var cancelButton = NSButton.symbol("xmark.circle", "取消操作（esc）", target: self, action: #selector(cancelFileOperation))
 
     private var tabs: [Tab]
     private var activeTab: Int
@@ -254,18 +254,21 @@ final class PaneViewController: NSViewController {
     }
 
     private func rememberSelection() {
+        // Leaving before a folder has loaded keeps the selection remembered for it.
+        guard list.folder.path == folder.path, !list.isLoading else { return }
         tabs[activeTab].selection = selectedItems.map(\.name)
-        tabs[activeTab].scrollOffset = list.folder.path == folder.path ? list.scrollOffset : nil
+        tabs[activeTab].scrollOffset = list.scrollOffset
     }
 
     // MARK: Loading
 
     private func folderChanged(selecting names: [String], offset: CGFloat? = nil) {
-        watcher = FolderWatcher(folder) { [weak self] in self?.reload() }
+        tabs[activeTab].selection = names
+        tabs[activeTab].scrollOffset = offset
+        watcher = FolderWatcher(folder) { [weak self] in self?.scheduleRefresh() }
         updateTabBar()
         updatePathBar()
-        pendingOffset = offset
-        load(selection: names)
+        load(selection: names, offset: offset)
         onChange()
     }
 
@@ -281,42 +284,104 @@ final class PaneViewController: NSViewController {
         }
     }
 
-    /// Selection asked for by a load that a newer one overtook before it was shown.
-    private var pendingSelection: [String]?
-    private var pendingFollowUp: () -> Void = {}
-    private var pendingOffset: CGFloat?
+    private struct LoadRequest {
+        /// Names to select; nil keeps the selection.
+        var selection: [String]?
+        /// Where to scroll to; nil scrolls to a given selection.
+        var offset: CGFloat?
+        var followUp: () -> Void = {}
 
-    private func load(selection: [String]?, then followUp: (() -> Void)? = nil) {
+        mutating func add(_ selection: [String]?, _ offset: CGFloat?, _ followUp: (() -> Void)?) {
+            if let selection {
+                self.selection = selection
+                self.offset = offset
+            }
+            if let followUp { self.followUp = followUp }
+        }
+    }
+
+    private struct Load {
+        let folder: URL
+        let showHidden: Bool
+        let started = DispatchTime.now()
+        var request: LoadRequest
+        /// Set when something changed since this load started, so its result may already be outdated.
+        var next: LoadRequest?
+    }
+
+    private var activeLoad: Load?
+    private var lastLoadTime: TimeInterval = 0
+    private var isRefreshScheduled = false
+
+    /// Reloads after an outside change. Folders that are slow to list are refreshed less often.
+    private func scheduleRefresh() {
+        guard !isRefreshScheduled else { return }
+        isRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + lastLoadTime) { [weak self] in
+            self?.isRefreshScheduled = false
+            self?.reload()
+        }
+    }
+
+    private func load(selection: [String]?, offset: CGFloat? = nil, then followUp: (() -> Void)? = nil) {
+        var request = LoadRequest()
+        if let active = activeLoad, active.folder.path == folder.path {
+            if active.showHidden == showHidden {
+                // Let it finish: restarting on every change would never show a large, busy folder.
+                var next = active.next ?? LoadRequest()
+                next.add(selection, offset, followUp)
+                activeLoad?.next = next
+                return
+            }
+            request = active.request
+            if let next = active.next { request.add(next.selection, next.offset, next.followUp) }
+        }
+        request.add(selection, offset, followUp)
+        start(request)
+    }
+
+    private func start(_ request: LoadRequest) {
         loadGeneration += 1
-        let generation = loadGeneration, folder = folder, showHidden = showHidden
-        if let selection { pendingSelection = selection }
-        if let followUp { pendingFollowUp = followUp }
+        let generation = loadGeneration, folder = folder, showHidden = showHidden, order = list.sortOrder, watcher = watcher
+        activeLoad = Load(folder: folder, showHidden: showHidden, request: request)
+        if list.folder.path != folder.path {
+            // The old folder's files must not stay under the new folder's name.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.loadGeneration == generation, self.activeLoad != nil else { return }
+                self.list.show(.loading, in: folder)
+            }
+        }
         queue.async { [weak self] in
-            let result = Result { try DirectoryLister.items(in: folder, showHidden: showHidden) }
+            watcher?.start()
+            let result = Result {
+                DirectoryLister.sorted(try DirectoryLister.items(in: folder, showHidden: showHidden), by: order)
+            }
             DispatchQueue.main.async {
                 guard let self, self.loadGeneration == generation else { return }
-                self.finishLoading(result, folder)
+                self.finishLoading(result, sortedBy: order)
             }
         }
     }
 
-    private func finishLoading(_ result: Result<[FileItem], Error>, _ folder: URL) {
-        let selection = pendingSelection, followUp = pendingFollowUp, offset = pendingOffset
-        pendingSelection = nil
-        pendingFollowUp = {}
-        pendingOffset = nil
+    private func finishLoading(_ result: Result<[FileItem], Error>, sortedBy order: QuickFilesCore.SortOrder) {
+        guard let load = activeLoad else { return }
+        activeLoad = nil
+        let folder = load.folder
+        // Capped because the time also covers waiting for the user to answer a privacy prompt.
+        lastLoadTime = min(Double(DispatchTime.now().uptimeNanoseconds - load.started.uptimeNanoseconds) / 1e9, 3)
         switch result {
         case .success(let items):
-            list.show(items, in: folder, selection: selection, offset: offset)
-            followUp()
+            list.show(items, sortedBy: order, in: folder, selection: load.request.selection, offset: load.request.offset)
+            load.request.followUp()
         case .failure(let error):
             if !FileSystem.isDirectory(folder) {
                 tabs[activeTab].history.replaceCurrent(with: FileSystem.nearestExistingFolder(folder))
                 return folderChanged(selecting: [])
             }
-            let code = (error as? CocoaError)?.code
-            list.show(code == .fileReadNoPermission ? .noPermission : .other(error.localizedDescription), in: folder)
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            list.show(AccessProblem(error, folder: folder, home: home).map { .access($0) } ?? .other(error.localizedDescription), in: folder)
         }
+        if let next = load.next { start(next) }
     }
 
     // MARK: Display
