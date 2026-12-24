@@ -8,8 +8,14 @@ final class TabBarView: NSView {
     var onNew: () -> Void = {}
     var onDrop: (_ sources: [URL], _ folder: URL, TransferKind) -> Void = { _, _, _ in }
 
+    /// Room for a readable title; more tabs than fit scroll.
+    static let minTabWidth: CGFloat = 96
+
     private let stack = NSStackView()
     private let well = FillView()
+    private let scroll = TabScrollView()
+    private var selected = 0
+    private var revealedWidth: CGFloat?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -17,19 +23,33 @@ final class TabBarView: NSView {
         stack.distribution = .fillEqually
         let add = NSButton.symbol("plus", "新建标签页", target: self, action: #selector(newTab))
         well.fill = Look.well
-        for view in [well, stack, add] {
+        for view in [well, scroll, add] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        scroll.drawsBackground = false
+        scroll.horizontalScrollElasticity = .none
+        scroll.verticalScrollElasticity = .none
+        scroll.automaticallyAdjustsContentInsets = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = stack
+        let clip = scroll.contentView
+        let fit = stack.widthAnchor.constraint(equalTo: clip.widthAnchor)
+        fit.priority = .init(200)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 34),
             well.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Look.margin),
             well.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             well.heightAnchor.constraint(equalToConstant: Look.controlHeight),
-            stack.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -2),
-            stack.topAnchor.constraint(equalTo: well.topAnchor, constant: 2),
-            stack.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -2),
+            scroll.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 2),
+            scroll.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -2),
+            scroll.topAnchor.constraint(equalTo: well.topAnchor, constant: 2),
+            scroll.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -2),
+            stack.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            stack.topAnchor.constraint(equalTo: clip.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: clip.bottomAnchor),
+            stack.widthAnchor.constraint(greaterThanOrEqualTo: clip.widthAnchor),
+            fit,
             add.leadingAnchor.constraint(equalTo: well.trailingAnchor, constant: 4),
             add.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Look.margin),
             add.centerYAnchor.constraint(equalTo: well.centerYAnchor),
@@ -41,18 +61,43 @@ final class TabBarView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(folders: [URL], selected: Int) {
+        if selected != self.selected || folders.count != stack.arrangedSubviews.count { revealedWidth = nil }
+        self.selected = selected
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (index, folder) in folders.enumerated() {
             let tab = TabItemView(folder: folder, isSelected: index == selected)
             tab.onSelect = { [weak self] in self?.onSelect(index) }
             tab.onClose = { [weak self] in self?.onClose(index) }
             tab.onDrop = { [weak self] in self?.onDrop($0, folder, $1) }
+            tab.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minTabWidth).isActive = true
             stack.addArrangedSubview(tab)
         }
         isHidden = folders.count < 2
+        needsLayout = true
+    }
+
+    /// Keeps the selected tab in sight after switching tabs or resizing, but leaves the user's own scrolling alone.
+    override func layout() {
+        super.layout()
+        guard revealedWidth != bounds.width, stack.arrangedSubviews.indices.contains(selected) else { return }
+        revealedWidth = bounds.width
+        scroll.layoutSubtreeIfNeeded()
+        let tab = stack.arrangedSubviews[selected]
+        tab.scrollToVisible(tab.bounds)
     }
 
     @objc private func newTab() { onNew() }
+}
+
+/// Scrolls sideways with a plain mouse wheel too.
+private final class TabScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        guard event.scrollingDeltaX == 0, event.scrollingDeltaY != 0, let documentView else { return super.scrollWheel(with: event) }
+        let step = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 16)
+        let limit = max(0, documentView.frame.width - contentView.bounds.width)
+        contentView.scroll(to: NSPoint(x: min(max(contentView.bounds.minX - step, 0), limit), y: 0))
+        reflectScrolledClipView(contentView)
+    }
 }
 
 private final class TabItemView: FillView {
