@@ -7,24 +7,30 @@ final class TabBarView: NSView {
     var onNew: () -> Void = {}
 
     private let stack = NSStackView()
+    private let well = FillView()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         stack.spacing = 2
         stack.distribution = .fillEqually
         let add = NSButton.symbol("plus", "新建标签页", target: self, action: #selector(newTab))
-        for view in [stack, add] {
+        well.fill = Look.well
+        for view in [well, stack, add] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            add.leadingAnchor.constraint(equalTo: stack.trailingAnchor, constant: 4),
-            add.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            add.centerYAnchor.constraint(equalTo: centerYAnchor),
+            heightAnchor.constraint(equalToConstant: 34),
+            well.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Look.margin),
+            well.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            well.heightAnchor.constraint(equalToConstant: Look.controlHeight),
+            stack.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 2),
+            stack.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -2),
+            stack.topAnchor.constraint(equalTo: well.topAnchor, constant: 2),
+            stack.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -2),
+            add.leadingAnchor.constraint(equalTo: well.trailingAnchor, constant: 4),
+            add.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Look.margin),
+            add.centerYAnchor.constraint(equalTo: well.centerYAnchor),
             add.widthAnchor.constraint(equalToConstant: 24),
         ])
         setAccessibilityRole(.tabGroup)
@@ -47,16 +53,25 @@ final class TabBarView: NSView {
     @objc private func newTab() { onNew() }
 }
 
-private final class TabItemView: NSView {
+private final class TabItemView: FillView {
     var onSelect: () -> Void = {}
     var onClose: () -> Void = {}
     private let isSelected: Bool
+    private let close: NSButton
 
     init(title: String, isSelected: Bool) {
         self.isSelected = isSelected
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 5
+        close = .symbol("xmark", "关闭标签页", target: NSNull(), action: #selector(closeTab), size: 9)
+        super.init(radius: Look.radius - 2)
+        close.target = self
+        close.alphaValue = 0
+        fill = isSelected ? Look.raised : .clear
+        if isSelected {
+            shadow = NSShadow()
+            layer?.shadowOpacity = 0.14
+            layer?.shadowRadius = 1.5
+            layer?.shadowOffset = CGSize(width: 0, height: -0.5)
+        }
 
         let label = NSTextField(labelWithString: title)
         label.lineBreakMode = .byTruncatingMiddle
@@ -64,21 +79,16 @@ private final class TabItemView: NSView {
         label.font = .systemFont(ofSize: 12, weight: isSelected ? .medium : .regular)
         label.textColor = isSelected ? .labelColor : .secondaryLabelColor
         label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let close = NSButton.symbol("xmark", "关闭标签页", target: self, action: #selector(closeTab), size: 9)
         for view in [label, close] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
-        let preferredWidth = widthAnchor.constraint(equalToConstant: 170)
-        // Stronger than hugging, yet weak enough not to widen the window when tabs run out of room.
-        preferredWidth.priority = .init(480)
         NSLayoutConstraint.activate([
-            preferredWidth,
             close.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             close.centerYAnchor.constraint(equalTo: centerYAnchor),
             close.widthAnchor.constraint(equalToConstant: 18),
             label.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityElement(true)
@@ -89,11 +99,20 @@ private final class TabItemView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var wantsUpdateLayer: Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self))
+        // A tab bar rebuilt under the pointer gets no "entered" event.
+        if let window { setHovered(bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))) }
+    }
 
-    override func updateLayer() {
-        let color: NSColor = isSelected ? .unemphasizedSelectedContentBackgroundColor : .clear
-        layer?.backgroundColor = color.cgColor
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
+
+    private func setHovered(_ hovered: Bool) {
+        close.alphaValue = hovered ? 1 : 0
+        if !isSelected { fill = hovered ? Look.hover : .clear }
     }
 
     override func mouseDown(with event: NSEvent) { onSelect() }

@@ -14,8 +14,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     private let field = NSTextField()
     private let star: NSButton
     private let upButton: NSButton
-    private let editButton: NSButton
-    private let marker = NSBox()
+    private let well = FillView()
     private lazy var panel = SuggestionPanel { [weak self] in self?.go(.folder($0)) }
 
     private var folder = FileManager.default.homeDirectoryForCurrentUser
@@ -26,9 +25,8 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     override init(frame: NSRect) {
         star = .symbol("star", "收藏当前文件夹", target: NSNull(), action: #selector(toggleFavorite))
         upButton = .symbol("arrow.up", "上级文件夹（⌘↑）", target: NSNull(), action: #selector(goUp))
-        editButton = .symbol("character.cursor.ibeam", "输入路径或名称（⌘L）", target: NSNull(), action: #selector(edit))
         super.init(frame: frame)
-        for button in [star, upButton, editButton] { button.target = self }
+        for button in [star, upButton] { button.target = self }
 
         segments.pathStyle = .standard
         segments.isEditable = false
@@ -38,39 +36,40 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         segments.action = #selector(clickedSegment)
         segments.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
+        segments.font = .systemFont(ofSize: 12)
+        segments.toolTip = "点按空白处或按 ⌘L 输入路径"
+
         field.delegate = self
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 13)
         field.isHidden = true
         field.placeholderString = "输入路径，或文件夹名称中的几个字"
         field.setAccessibilityLabel("路径")
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
 
-        marker.boxType = .custom
-        marker.borderWidth = 0
-        marker.fillColor = .controlAccentColor
-
-        for view in [upButton, segments, field, editButton, star, marker] {
+        for view in [upButton, well, segments, field, star] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 34),
-            upButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            segments.leadingAnchor.constraint(equalTo: upButton.trailingAnchor, constant: 6),
-            segments.trailingAnchor.constraint(equalTo: editButton.leadingAnchor, constant: -6),
-            field.leadingAnchor.constraint(equalTo: segments.leadingAnchor),
+            heightAnchor.constraint(equalToConstant: 40),
+            upButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Look.margin),
+            well.leadingAnchor.constraint(equalTo: upButton.trailingAnchor, constant: 6),
+            well.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Look.margin),
+            well.heightAnchor.constraint(equalToConstant: Look.controlHeight),
+            segments.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 6),
+            segments.trailingAnchor.constraint(equalTo: star.leadingAnchor, constant: -4),
+            field.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 8),
             field.trailingAnchor.constraint(equalTo: segments.trailingAnchor),
-            star.leadingAnchor.constraint(equalTo: editButton.trailingAnchor, constant: 4),
-            star.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            marker.leadingAnchor.constraint(equalTo: leadingAnchor),
-            marker.trailingAnchor.constraint(equalTo: trailingAnchor),
-            marker.bottomAnchor.constraint(equalTo: bottomAnchor),
-            marker.heightAnchor.constraint(equalToConstant: 2),
+            star.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -4),
         ])
-        for button in [upButton, editButton, star] {
+        for button in [upButton, star] {
             button.widthAnchor.constraint(equalToConstant: 24).isActive = true
         }
-        for view in [upButton, segments, field, editButton, star] {
+        for view in [upButton, well, segments, field, star] {
             view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
     }
@@ -80,6 +79,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     func update(folder: URL, isFavorite: Bool) {
         self.folder = folder
         segments.url = folder
+        styleSegments()
         upButton.isEnabled = folder.path != "/"
         star.image = NSImage(systemSymbolName: isFavorite ? "star.fill" : "star",
                              accessibilityDescription: isFavorite ? "取消收藏" : "收藏当前文件夹")
@@ -87,9 +87,25 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         star.toolTip = isFavorite ? "取消收藏" : "收藏当前文件夹"
     }
 
-    var isMarkedActive: Bool {
-        get { !marker.isHidden }
-        set { marker.isHidden = !newValue }
+    /// Set for the pane that takes keyboard commands while two are open.
+    var isMarkedActive = false {
+        didSet { if isMarkedActive != oldValue { styleSegments() } }
+    }
+
+    private func styleSegments() {
+        let isEditing = !field.isHidden
+        well.fill = isMarkedActive && !isEditing ? .controlAccentColor.withAlphaComponent(0.12) : Look.well
+        well.stroke = isEditing ? .controlAccentColor : nil
+        let items = segments.pathItems
+        for (index, item) in items.enumerated() {
+            let isLast = index == items.count - 1
+            item.image = nil
+            item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+                .font: NSFont.systemFont(ofSize: 12, weight: isLast ? .medium : .regular),
+                .foregroundColor: !isLast ? .secondaryLabelColor : isMarkedActive ? .controlAccentColor : NSColor.labelColor,
+            ])
+        }
+        segments.pathItems = items
     }
 
     @objc func edit() {
@@ -97,6 +113,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         field.stringValue = folder.path
         field.isHidden = false
         segments.isHidden = true
+        styleSegments()
         window?.makeFirstResponder(field)
         field.currentEditor()?.selectAll(nil)
     }
@@ -165,7 +182,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     private func show(_ urls: [URL]) {
         // Emptying the field, or typing the full path of a file or an empty folder, is not a failed search.
         let isSearching = !PathJump.clean(field.stringValue).isEmpty && typedDestination == nil
-        urls.isEmpty && !isSearching ? panel.hide() : panel.show(urls, below: field)
+        urls.isEmpty && !isSearching ? panel.hide() : panel.show(urls, below: well)
     }
 
     private var typedDestination: PathJump.Destination? {
@@ -211,5 +228,6 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         panel.hide()
         field.isHidden = true
         segments.isHidden = false
+        styleSegments()
     }
 }

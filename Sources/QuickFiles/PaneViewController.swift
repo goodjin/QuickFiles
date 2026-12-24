@@ -54,9 +54,10 @@ final class PaneViewController: NSViewController {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let status = NSStackView(views: [statusLabel, cancelButton])
-        status.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        status.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let status = NSStackView()
+        status.setViews([statusLabel, cancelButton], in: .center)
+        status.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        status.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
         addChild(list)
         let stack = NSStackView(views: [tabBar, pathBar, list.view, status])
@@ -322,7 +323,7 @@ final class PaneViewController: NSViewController {
             return
         }
         let selected = list.selectedItems
-        var parts = [selected.isEmpty ? "\(list.items.count) 项" : "已选择 \(selected.count) 项，共 \(list.items.count) 项"]
+        var parts = [selected.isEmpty ? "\(list.items.count) 项" : "已选择 \(selected.count) 项  ·  共 \(list.items.count) 项"]
         let sizes = selected.compactMap(\.size)
         if !sizes.isEmpty {
             parts.append(ByteCountFormatter.string(fromByteCount: sizes.reduce(0, +), countStyle: .file))
@@ -331,7 +332,7 @@ final class PaneViewController: NSViewController {
            let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity {
             parts.append("可用空间 \(ByteCountFormatter.string(fromByteCount: Int64(free), countStyle: .file))")
         }
-        statusLabel.stringValue = parts.joined(separator: "，")
+        statusLabel.stringValue = parts.joined(separator: "  ·  ")
     }
 
     @objc private func cancelFileOperation() { OperationRunner.shared.cancel() }
