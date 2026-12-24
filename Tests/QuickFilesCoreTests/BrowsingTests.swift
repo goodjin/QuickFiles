@@ -119,6 +119,9 @@ final class BrowsingTests: FolderTestCase {
         XCTAssertEqual(go(docs.path.replacingOccurrences(of: " ", with: "\\ ")), expected)
         try XCTSkipUnless(FileSystem.isDirectory(home.appendingPathComponent("my docs")), "case-sensitive disk")
         XCTAssertEqual(go("~/my docs"), expected)
+        try folder("My Docs/sub")
+        let suggested = PathJump.suggestions(for: "~/my docs/s", relativeTo: home, home: home, known: [])
+        XCTAssertEqual(suggested.map(\.path), [expected + "/sub"])
     }
 
     func testPinyin() throws {

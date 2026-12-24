@@ -67,7 +67,7 @@ public enum PathJump {
                 parent = expand(String(text[...slash]), relativeTo: folder, home: home)
                 query = String(text[text.index(after: slash)...])
             }
-            return rank(subfolders(of: parent, showHidden: showHidden || query.hasPrefix(".")), query, limit)
+            return rank(subfolders(of: FileSystem.withNamesOnDisk(parent), showHidden: showHidden || query.hasPrefix(".")), query, limit)
         }
 
         var seen = Set<String>()
