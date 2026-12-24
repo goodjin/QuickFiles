@@ -39,12 +39,12 @@ final class OperationRunner {
 
     func perform(
         _ title: String, status: String, in window: NSWindow?,
-        work: @escaping (FileOperations) throws -> OperationResult,
+        work: @escaping (FileOperations, CancellationFlag) throws -> OperationResult,
         completion: @escaping (OperationResult) -> Void = { _ in }
     ) {
-        run(status, window, work: { operations, _ in
+        run(status, window, work: { operations, cancellation in
             do {
-                return try work(operations)
+                return try work(operations, cancellation)
             } catch {
                 var result = OperationResult()
                 result.failures = [FileFailure(url: URL(fileURLWithPath: "/"), message: error.localizedDescription)]

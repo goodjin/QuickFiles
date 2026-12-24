@@ -209,17 +209,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: File actions
 
-    @objc func newFile(_ sender: Any?) { create("未命名.txt", "新建文件") { try $0.createFile(named: $1, in: $2) } }
-    @objc func newFolder(_ sender: Any?) { create("未命名文件夹", "新建文件夹") { try $0.createFolder(named: $1, in: $2) } }
+    @objc func newFile(_ sender: Any?) { create("未命名.txt", "新建文件") { operations, name, folder, _ in try operations.createFile(named: name, in: folder) } }
+    @objc func newFolder(_ sender: Any?) { create("未命名文件夹", "新建文件夹") { operations, name, folder, _ in try operations.createFolder(named: name, in: folder) } }
     @objc func newFolderWithSelection(_ sender: Any?) {
         let items = selection.map(\.url)
-        create("未命名文件夹", "新建文件夹") { try $0.createFolder(named: $1, containing: items, in: $2) }
+        create("未命名文件夹", "新建文件夹") { try $0.createFolder(named: $1, containing: items, in: $2, cancellation: $3) }
     }
 
-    private func create(_ name: String, _ title: String, _ make: @escaping (FileOperations, String, URL) throws -> OperationResult) {
+    private func create(_ name: String, _ title: String,
+                        _ make: @escaping (FileOperations, String, URL, CancellationFlag) throws -> OperationResult) {
         let pane = activePane!, folder = pane.folder
         pane.focusList()
-        OperationRunner.shared.perform(title, status: "正在\(title)…", in: window, work: { try make($0, name, folder) }) { result in
+        OperationRunner.shared.perform(title, status: "正在\(title)…", in: window, work: { try make($0, name, folder, $1) }) { result in
             guard !result.results.isEmpty, pane.folder.path == folder.path else { return }
             // A failure is about to be reported, which would interrupt the typing.
             pane.reload(selecting: result.results, then: result.failures.isEmpty ? { $0.renameSelected(isNew: true) } : nil)
@@ -233,8 +234,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc func moveToTrash(_ sender: Any?) {
         let items = selection, pane = activePane!
         let title = items.count == 1 ? "删除“\(items[0].name)”" : "删除 \(items.count) 项"
-        OperationRunner.shared.perform(title, status: "正在移到废纸篓…", in: window, work: {
-            $0.moveToTrash(items.map(\.url))
+        OperationRunner.shared.perform(title, status: "正在移到废纸篓…", in: window, work: { operations, _ in
+            operations.moveToTrash(items.map(\.url))
         }, completion: { _ in pane.reload() })
     }
 

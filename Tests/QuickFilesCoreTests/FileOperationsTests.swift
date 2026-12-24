@@ -448,4 +448,13 @@ final class FileOperationsTests: FolderTestCase {
         XCTAssertEqual(try names("新"), [])
         XCTAssertEqual(text("a.txt"), "a")
     }
+
+    func testCancelledNewFolderLeavesSelectionInPlace() throws {
+        let items = [try file("a.txt"), try file("b.txt")], flag = CancellationFlag()
+        flag.cancel()
+        let made = try operations.createFolder(named: "新", containing: items, in: root, cancellation: flag)
+        XCTAssertTrue(made.changes.isEmpty)
+        XCTAssertTrue(items.allSatisfy(FileSystem.exists))
+        XCTAssertFalse(FileSystem.exists(root.appendingPathComponent("新")))
+    }
 }

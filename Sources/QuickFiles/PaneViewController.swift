@@ -128,8 +128,8 @@ final class PaneViewController: NSViewController {
         list.onRename = { [weak self] item, name, next in
             guard let self else { return }
             let rename = {
-                OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: {
-                    try $0.rename(item.url, to: name)
+                OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: { operations, _ in
+                    try operations.rename(item.url, to: name)
                 }, completion: { [weak self] result in
                     guard let self else { return }
                     let isStillHere = self.folder.path == item.url.deletingLastPathComponent().path
