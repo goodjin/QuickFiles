@@ -179,6 +179,7 @@ final class FileListViewController: NSViewController {
         folder = newFolder
         items = []
         if case .loading = problem { isLoading = true } else { isLoading = false }
+        resumeRow = nil
         reload(selecting: [], scroll: false)
         switch problem {
         case .loading:
@@ -314,7 +315,9 @@ extension FileListViewController: NSTextFieldDelegate {
         }
         if !renameWasCancelled, !name.isEmpty, name != item.name { onRename(item, name) }
         if let newItems {
-            DispatchQueue.main.async { [self] in
+            DispatchQueue.main.async { [self, renamedIn = folder] in
+                // Another folder may have been opened since.
+                guard folder.path == renamedIn.path, !isLoading else { return }
                 // The sort order may have changed while the name was being edited.
                 show(DirectoryLister.sorted(newItems, by: sortOrder), sortedBy: sortOrder, in: folder, selection: nil)
             }
