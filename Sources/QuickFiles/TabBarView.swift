@@ -32,6 +32,7 @@ final class TabBarView: NSView {
         scroll.verticalScrollElasticity = .none
         scroll.automaticallyAdjustsContentInsets = false
         scroll.registerForDraggedTypes([.fileURL])
+        scroll.onDrop = { [weak self] in self?.onDrop($0, $1, $2) }
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = stack
         let clip = scroll.contentView
@@ -69,7 +70,6 @@ final class TabBarView: NSView {
             let tab = TabItemView(folder: folder, isSelected: index == selected)
             tab.onSelect = { [weak self] in self?.onSelect(index) }
             tab.onClose = { [weak self] in self?.onClose(index) }
-            tab.onDrop = { [weak self] in self?.onDrop($0, folder, $1) }
             tab.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minTabWidth).isActive = true
             stack.addArrangedSubview(tab)
         }
@@ -90,43 +90,105 @@ final class TabBarView: NSView {
     @objc private func newTab() { onNew() }
 }
 
-/// Scrolls sideways with a plain mouse wheel too.
-private final class TabScrollView: NSScrollView {
+/// The row of tabs, scrolling when they don't fit. It takes file drags for all its tabs, because the tab under
+/// a still pointer changes as the row scrolls.
+final class TabScrollView: NSScrollView {
+    var onDrop: (_ sources: [URL], _ folder: URL, TransferKind) -> Void = { _, _, _ in }
+    /// Where files are being held, in window coordinates.
+    lazy var dragLocation: () -> NSPoint = { [weak self] in self?.window?.mouseLocationOutsideOfEventStream ?? .zero }
+
+    private weak var target: TabItemView?
+    private var restingSince = Date.distantFuture
+    private var dragTimer: Timer?
+
+    /// Scrolls sideways with a plain mouse wheel too.
     override func scrollWheel(with event: NSEvent) {
         guard event.scrollingDeltaX == 0, event.scrollingDeltaY != 0 else { return super.scrollWheel(with: event) }
         scroll(by: -event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 16))
     }
 
-    // Between two tabs the drag is over the row itself; without this, scrolling would stall there.
-    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation { draggingUpdated(info) }
-    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
-        scrollForDrag(at: info.draggingLocation)
-        return []
-    }
-
-    /// Brings tabs out of sight into reach while files are held near either end.
-    func scrollForDrag(at locationInWindow: NSPoint) {
-        let x = convert(locationInWindow, from: nil).x
-        if x < 28 { scroll(by: -12) } else if x > bounds.width - 28 { scroll(by: 12) }
-    }
-
-    private func scroll(by step: CGFloat) {
-        guard let documentView else { return }
-        let limit = max(0, documentView.frame.width - contentView.bounds.width)
-        contentView.scroll(to: NSPoint(x: min(max(contentView.bounds.minX + step, 0), limit), y: 0))
+    @discardableResult
+    private func scroll(by step: CGFloat) -> Bool {
+        guard let documentView else { return false }
+        let old = contentView.bounds.minX
+        let x = min(max(old + step, 0), max(0, documentView.frame.width - contentView.bounds.width))
+        guard x != old else { return false }
+        contentView.scroll(to: NSPoint(x: x, y: 0))
         reflectScrolledClipView(contentView)
+        return true
+    }
+
+    // MARK: Dropping files
+
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
+        endDrag()
+        let timer = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.holdDrag(info) }
+        RunLoop.main.add(timer, forMode: .common)
+        dragTimer = timer
+        return draggingUpdated(info)
+    }
+
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+        aim(at: tab(at: info.draggingLocation), info)?.dragOperation ?? []
+    }
+
+    override func draggingExited(_ info: NSDraggingInfo?) { endDrag() }
+    override func draggingEnded(_ info: NSDraggingInfo) { endDrag() }
+
+    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+        endDrag()
+        guard let folder = tab(at: info.draggingLocation)?.folder, let kind = FileDrop.kind(of: info, into: folder) else { return false }
+        let sources = FileClipboard.urls(on: info.draggingPasteboard)
+        DispatchQueue.main.async { [onDrop] in onDrop(sources, folder, kind) }
+        return true
+    }
+
+    /// Holding files near either end scrolls; resting on a tab opens it, so files can go into one of its folders.
+    private func holdDrag(_ info: NSDraggingInfo) {
+        let location = dragLocation()
+        let x = convert(location, from: nil).x
+        if x < 28 ? scroll(by: -5) : x > bounds.width - 28 && scroll(by: 5) { restingSince = Date() }
+        let tab = tab(at: location)
+        if tab !== target { aim(at: tab, info) }
+        if let tab, !tab.isSelected, Date().timeIntervalSince(restingSince) >= 0.8 {
+            restingSince = .distantFuture
+            tab.onSelect()
+        }
+    }
+
+    @discardableResult
+    private func aim(at tab: TabItemView?, _ info: NSDraggingInfo) -> TransferKind? {
+        if tab !== target {
+            target?.isDropTarget = false
+            target = tab
+            restingSince = Date()
+        }
+        let kind = tab.flatMap { FileDrop.kind(of: info, into: $0.folder) }
+        if let tab, tab.isDropTarget != (kind != nil) { tab.isDropTarget = kind != nil }
+        return kind
+    }
+
+    private func tab(at location: NSPoint) -> TabItemView? {
+        guard let stack = documentView as? NSStackView, bounds.contains(convert(location, from: nil)) else { return nil }
+        let point = stack.convert(location, from: nil)
+        return stack.arrangedSubviews.first { $0.frame.contains(point) } as? TabItemView
+    }
+
+    private func endDrag() {
+        dragTimer?.invalidate()
+        dragTimer = nil
+        target?.isDropTarget = false
+        target = nil
     }
 }
 
-private final class TabItemView: FillView {
+final class TabItemView: FillView {
     var onSelect: () -> Void = {}
     var onClose: () -> Void = {}
-    var onDrop: ([URL], TransferKind) -> Void = { _, _ in }
-    private let folder: URL
-    private let isSelected: Bool
+    let folder: URL
+    let isSelected: Bool
     private let close: NSButton
-    private var isDropTarget = false { didSet { updateFill() } }
-    private var springTimer: Timer?
+    var isDropTarget = false { didSet { updateFill() } }
     private var isHovered = false { didSet { updateFill() } }
 
     init(folder: URL, isSelected: Bool) {
@@ -138,7 +200,6 @@ private final class TabItemView: FillView {
         close.target = self
         close.alphaValue = 0
         toolTip = folder.path
-        registerForDraggedTypes([.fileURL])
         updateFill()
         if isSelected {
             shadow = NSShadow()
@@ -206,42 +267,6 @@ private final class TabItemView: FillView {
     override func accessibilityPerformPress() -> Bool { onSelect(); return true }
 
     @objc private func closeTab() { onClose() }
-
-    // MARK: Dropping files
-
-    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
-        if !isSelected {
-            // Resting on a tab opens it, so files can go into one of its folders.
-            let timer = Timer(timeInterval: 0.8, repeats: false) { [weak self] _ in self?.onSelect() }
-            RunLoop.main.add(timer, forMode: .common)
-            springTimer = timer
-        }
-        return draggingUpdated(info)
-    }
-
-    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
-        (enclosingScrollView as? TabScrollView)?.scrollForDrag(at: info.draggingLocation)
-        let kind = FileDrop.kind(of: info, into: folder)
-        if isDropTarget != (kind != nil) { isDropTarget = kind != nil }
-        return kind?.dragOperation ?? []
-    }
-
-    override func draggingExited(_ info: NSDraggingInfo?) { endDrag() }
-    override func draggingEnded(_ info: NSDraggingInfo) { endDrag() }
-
-    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
-        endDrag()
-        guard let kind = FileDrop.kind(of: info, into: folder) else { return false }
-        let sources = FileClipboard.urls(on: info.draggingPasteboard)
-        DispatchQueue.main.async { [onDrop] in onDrop(sources, kind) }
-        return true
-    }
-
-    private func endDrag() {
-        springTimer?.invalidate()
-        springTimer = nil
-        isDropTarget = false
-    }
 }
 
 extension NSButton {

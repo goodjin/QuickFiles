@@ -32,30 +32,58 @@ final class TabBarTests: XCTestCase {
         XCTAssertTrue(scroll.documentVisibleRect.insetBy(dx: -1, dy: -1).contains(stack.arrangedSubviews[0].frame))
     }
 
-    func testHoldingFilesAtTheEdgeScrollsToHiddenTabs() throws {
+    func testHeldFilesFollowTheTabUnderAStillPointer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folders = (0..<20).map { root.appendingPathComponent("folder \($0)") }
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let file = root.appendingPathComponent("file.txt")
+        try Data("x".utf8).write(to: file)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 34), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let bar = TabBarView(frame: window.contentLayoutRect)
         window.contentView = bar
-        bar.update(folders: (0..<20).map { URL(fileURLWithPath: "/tmp/folder \($0)") }, selected: 0)
+        bar.update(folders: folders, selected: 0)
         bar.layoutSubtreeIfNeeded()
-        let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? NSScrollView }.first)
+        let scroll = try XCTUnwrap(bar.subviews.compactMap { $0 as? TabScrollView }.first)
         let stack = try XCTUnwrap(scroll.documentView as? NSStackView)
-        let drag = Drag(URL(fileURLWithPath: "/tmp/file.txt"))
-        defer { drag.draggingPasteboard.releaseGlobally() }
-        func hold(x: CGFloat) {
-            drag.draggingLocation = scroll.convert(NSPoint(x: x, y: scroll.bounds.midY), to: nil)
-            for _ in 0..<300 {
-                let point = stack.convert(drag.draggingLocation, from: nil)
-                _ = (stack.arrangedSubviews.first { $0.frame.contains(point) } ?? scroll).draggingUpdated(drag)
-            }
+        let drag = Drag(file)
+        defer {
+            drag.draggingPasteboard.releaseGlobally()
+            try? FileManager.default.removeItem(at: root)
+        }
+        scroll.dragLocation = { drag.draggingLocation }
+        var opened: [Int] = []
+        var dropped: URL?
+        bar.onSelect = { opened.append($0) }
+        bar.onDrop = { _, folder, _ in dropped = folder }
+        func move(to x: CGFloat) { drag.draggingLocation = scroll.convert(NSPoint(x: x, y: scroll.bounds.midY), to: nil) }
+        func wait(_ seconds: TimeInterval, until done: () -> Bool = { false }) {
+            let end = Date(timeIntervalSinceNow: seconds)
+            while !done(), Date() < end { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
         }
 
-        hold(x: scroll.bounds.midX)
-        XCTAssertEqual(scroll.documentVisibleRect.minX, 0, "the middle doesn't scroll")
-        hold(x: scroll.bounds.maxX - 10)
+        // One update only: a pointer held still gets few.
+        move(to: scroll.bounds.maxX - 10)
+        _ = scroll.draggingEntered(drag)
+        wait(20) { scroll.documentVisibleRect.maxX >= stack.frame.width - 1 }
         XCTAssertEqual(scroll.documentVisibleRect.maxX, stack.frame.width, accuracy: 1)
-        hold(x: 10)
-        XCTAssertEqual(scroll.documentVisibleRect.minX, 0, accuracy: 1)
+        XCTAssertEqual(opened, [], "tabs passing under the pointer stay closed")
+        XCTAssertEqual(stack.arrangedSubviews.compactMap { $0 as? TabItemView }.filter(\.isDropTarget).map(\.folder), [folders[19]])
+
+        wait(3) { !opened.isEmpty }
+        XCTAssertEqual(opened, [19], "resting on the last tab opens it")
+        XCTAssertTrue(scroll.performDragOperation(drag))
+        wait(2) { dropped != nil }
+        XCTAssertEqual(dropped, folders[19])
+
+        let end = scroll.documentVisibleRect.minX
+        move(to: scroll.bounds.midX)
+        _ = scroll.draggingEntered(drag)
+        wait(0.3)
+        XCTAssertEqual(scroll.documentVisibleRect.minX, end, "the middle doesn't scroll")
+        scroll.draggingExited(drag)
+        move(to: 10)
+        wait(0.3)
+        XCTAssertEqual(scroll.documentVisibleRect.minX, end, "nothing scrolls after the drag leaves")
     }
 }
