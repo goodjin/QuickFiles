@@ -4,7 +4,7 @@ import QuickFilesCore
 /// The sortable file table of one pane.
 final class FileListViewController: NSViewController {
     enum Problem {
-        case noPermission, other(String)
+        case loading, access(AccessProblem), other(String)
     }
 
     var onFocus: () -> Void = {}
@@ -26,10 +26,12 @@ final class FileListViewController: NSViewController {
 
     private(set) var folder = FileManager.default.homeDirectoryForCurrentUser
     private(set) var items: [FileItem] = []
+    private(set) var isLoading = false
     /// Set before the view loads to start with another order.
     var sortOrder = SortOrder()
     /// Where the arrow keys carry on after the selected files have been moved away.
     private var resumeRow: Int?
+    private var privacyPane = ""
     private var editingRow: Int?
     private var renameWasCancelled = false
     private var pendingItems: [FileItem]?
@@ -137,8 +139,11 @@ final class FileListViewController: NSViewController {
     }
 
     /// Shows a folder's contents. `selection` holds names; nil keeps what is selected now.
-    /// Scrolls to `offset`, or without one to a given selection.
-    func show(_ newItems: [FileItem], in newFolder: URL, selection: [String]?, offset: CGFloat? = nil) {
+    /// Scrolls to `offset`, or without one to a given selection. `order` is how `newItems` are already sorted.
+    func show(
+        _ newItems: [FileItem], sortedBy order: QuickFilesCore.SortOrder, in newFolder: URL,
+        selection: [String]?, offset: CGFloat? = nil
+    ) {
         if isRenaming {
             if newFolder.path == folder.path, selection == nil {
                 pendingItems = newItems
@@ -150,7 +155,8 @@ final class FileListViewController: NSViewController {
         let firstSelected = table.selectedRowIndexes.first ?? resumeRow
         let isSameFolder = newFolder.path == folder.path
         folder = newFolder
-        items = DirectoryLister.sorted(newItems, by: sortOrder)
+        isLoading = false
+        items = order == sortOrder ? newItems : DirectoryLister.sorted(newItems, by: sortOrder)
         showMessage(items.isEmpty ? "空文件夹" : nil)
         reload(selecting: names, scroll: selection != nil && offset == nil)
         if let offset { scrollOffset = offset }
@@ -161,11 +167,20 @@ final class FileListViewController: NSViewController {
         cancelRename()
         folder = newFolder
         items = []
+        isLoading = false
         reload(selecting: [], scroll: false)
         switch problem {
-        case .noPermission:
-            showMessage("没有权限查看这个文件夹。\n可以在“隐私与安全性 → 完全磁盘访问权限”里允许 QuickFiles。")
-            settingsButton.isHidden = false
+        case .loading:
+            isLoading = true
+            showMessage("正在读取…")
+        case .access(.filesAndFolders):
+            showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 文件与文件夹”里打开 QuickFiles 的开关。")
+            showSettingsButton(for: "Privacy_FilesAndFolders")
+        case .access(.fullDiskAccess):
+            showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 完全磁盘访问权限”里打开 QuickFiles；列表里没有时，点“+”添加。")
+            showSettingsButton(for: "Privacy_AllFiles")
+        case .access(.ownership):
+            showMessage("你的账户没有权限查看这个文件夹。")
         case .other(let text):
             showMessage(text)
         }
@@ -192,8 +207,13 @@ final class FileListViewController: NSViewController {
         settingsButton.isHidden = true
     }
 
+    private func showSettingsButton(for pane: String) {
+        privacyPane = pane
+        settingsButton.isHidden = false
+    }
+
     @objc private func openPrivacySettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(privacyPane)")!)
     }
 
     @objc private func doubleClicked() {
@@ -275,7 +295,12 @@ extension FileListViewController: NSTextFieldDelegate {
             DispatchQueue.main.async { [self] in view.window?.makeFirstResponder(table) }
         }
         if !renameWasCancelled, !name.isEmpty, name != item.name { onRename(item, name) }
-        if let newItems { DispatchQueue.main.async { [self] in show(newItems, in: folder, selection: nil) } }
+        if let newItems {
+            DispatchQueue.main.async { [self] in
+                // The sort order may have changed while the name was being edited.
+                show(DirectoryLister.sorted(newItems, by: sortOrder), sortedBy: sortOrder, in: folder, selection: nil)
+            }
+        }
     }
 }
 
