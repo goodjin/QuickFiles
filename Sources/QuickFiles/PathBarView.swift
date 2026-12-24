@@ -133,6 +133,12 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// The rounded background reaches past the segments, and all of it opens the field.
+    override func mouseDown(with event: NSEvent) {
+        guard field.isHidden, well.frame.contains(convert(event.locationInWindow, from: nil)) else { return super.mouseDown(with: event) }
+        edit()
+    }
+
     @objc private func goUp() { onFocus(); onUp() }
     @objc private func toggleFavorite() { onToggleFavorite() }
 
