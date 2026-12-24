@@ -111,6 +111,9 @@ final class FileListViewController: NSViewController {
         clipboardObserver = NotificationCenter.default.addObserver(
             forName: FileClipboard.didChange, object: nil, queue: .main
         ) { [weak self] _ in self?.refreshVisibleCells() }
+        for name in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(typingUndone), name: name, object: nil)
+        }
     }
 
     deinit { clipboardObserver.map(NotificationCenter.default.removeObserver) }
@@ -296,16 +299,19 @@ extension FileListViewController: NSTextFieldDelegate {
     func controlTextDidChange(_ notification: Notification) {
         guard isNamingNew, let row = editingRow, let field = notification.object as? NSTextField,
               let editor = field.currentEditor() else { return }
-        let typed = field.stringValue, undoManager = editor.undoManager
-        if undoManager?.isUndoing == true || undoManager?.isRedoing == true {
-            hasTypedExtension = !namesBeforeExtension.contains(typed)
-            return
-        }
+        let typed = field.stringValue
+        if let undoManager = editor.undoManager, undoManager.isUndoing || undoManager.isRedoing { return }
         let ext = "." + FileNaming.split(items[row].name, isFolder: items[row].isFolder).ext
         // Typing before the suggested extension leaves the cursor in front of it.
         let start = (typed as NSString).length - (ext as NSString).length
         if !typed.hasSuffix(ext) || editor.selectedRange.location > start { hasTypedExtension = true }
         if !hasTypedExtension { namesBeforeExtension.insert(typed) }
+    }
+
+    @objc private func typingUndone(_ notification: Notification) {
+        guard isNamingNew, let row = editingRow, let editor = nameField(row)?.currentEditor(),
+              notification.object as? UndoManager === editor.undoManager else { return }
+        hasTypedExtension = !namesBeforeExtension.contains(editor.string)
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
