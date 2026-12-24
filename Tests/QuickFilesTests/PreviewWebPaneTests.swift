@@ -3,6 +3,11 @@ import XCTest
 @testable import QuickFiles
 @testable import QuickFilesCore
 
+/// The test process is not an app, so macOS never reports its windows as visible.
+private final class VisibleWindow: NSWindow {
+    override var occlusionState: OcclusionState { .visible }
+}
+
 @MainActor
 final class PreviewWebPaneTests: XCTestCase {
     private var root: URL!
@@ -14,7 +19,7 @@ final class PreviewWebPaneTests: XCTestCase {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("PreviewWebPaneTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         pane = PreviewWebPane(timeLimit: 20)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .titled, backing: .buffered, defer: false)
+        window = VisibleWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .titled, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = pane
         window.orderFront(nil)
@@ -47,7 +52,8 @@ final class PreviewWebPaneTests: XCTestCase {
         pane.show(try page(name), as: .html)
         XCTAssertNotNil(pane.message, "The page before \(name) is still visible", line: line)
         try await wait("\(name) to appear", line: line) { pane.message == nil }
-        XCTAssertEqual(pane.webView?.title, name, line: line)
+        XCTAssertEqual(pane.webView?.url?.lastPathComponent, "\(name).html", line: line)
+        try await wait("the title of \(name)", line: line) { pane.webView?.title == name }
     }
 
     /// Makes the page's process stop answering, as happens when WebKit's own helpers hang.
@@ -88,6 +94,33 @@ final class PreviewWebPaneTests: XCTestCase {
         try await wait("the message") { pane.message == PreviewWebPane.failure }
         isStuck = false
         try await showAndWait("b")
+    }
+
+    func testPageThatIsNeverDrawnIsLoadedAgain() async throws {
+        final class UndrawnWebView: PreviewWebView {
+            override var isLoaded: Bool { true }
+            override func show(_ file: URL, as format: PreviewFormat) {}
+        }
+        var views = 0
+        pane = PreviewWebPane(timeLimit: 2) {
+            views += 1
+            return views == 1 ? UndrawnWebView() : PreviewWebView()
+        }
+        window.contentView = pane
+        try await showAndWait("a")
+        XCTAssertEqual(views, 2)
+    }
+
+    func testReloadButtonTriesTheSamePageAgain() async throws {
+        let url = root.appendingPathComponent("a.html")
+        pane.show(url, as: .html)
+        try await wait("the message") { pane.message == PreviewWebPane.failure }
+        _ = try page("a")
+        let button = try XCTUnwrap(pane.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first)
+        XCTAssertFalse(button.isHidden)
+        button.performClick(nil)
+        try await wait("the page") { pane.message == nil }
+        XCTAssertTrue(button.isHiddenOrHasHiddenAncestor)
     }
 
     func testNextPageDoesNotWaitForAStalledOne() async throws {

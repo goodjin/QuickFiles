@@ -34,11 +34,12 @@ class PreviewWebView: WKWebView, WKNavigationDelegate {
     /// Nothing is loaded before the network is blocked.
     private var isGuarded = false
     private var navigation: WKNavigation?
-    private(set) var isLoaded = false
+    private var hasFinished = false
+    var isLoaded: Bool { hasFinished }
 
     func show(_ file: URL, as format: PreviewFormat) {
         let address = PreviewPage.address(of: file, as: format)
-        isLoaded = false
+        hasFinished = false
         // Reloading keeps the scroll position.
         if page == address, url?.withoutFragment == address.withoutFragment {
             navigation = reload()
@@ -53,8 +54,8 @@ class PreviewWebView: WKWebView, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard navigation === self.navigation else { return }
-        isLoaded = true
+        guard let navigation, navigation === self.navigation else { return }
+        hasFinished = true
         // A loaded page is drawn a little later; a snapshot waits for that.
         let corner = WKSnapshotConfiguration()
         corner.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -73,7 +74,7 @@ class PreviewWebView: WKWebView, WKNavigationDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onFail() }
 
     private func failed(_ navigation: WKNavigation?) {
-        if navigation === self.navigation { onFail() }
+        if let navigation, navigation === self.navigation { onFail() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

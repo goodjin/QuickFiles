@@ -7,12 +7,13 @@ final class PreviewWebPane: NSView {
     /// Called when a page that had the keyboard focus is taken away.
     var onLoseFocus: () -> Void = {}
 
-    static let failure = "预览没有加载出来\n重新选择这个文件可以再试一次"
+    static let failure = "预览没有加载出来"
 
     private(set) var webView: PreviewWebView?
     private let cover = PreviewCoverView()
     private let timeLimit: TimeInterval
     private let createWebView: () -> PreviewWebView
+    private var requested: Page?
     private var shown: Page?
     private var loading: (page: Page, start: Date)?
     private var timers: [Timer] = []
@@ -26,6 +27,7 @@ final class PreviewWebPane: NSView {
         self.timeLimit = timeLimit
         self.createWebView = createWebView
         super.init(frame: .zero)
+        cover.onReload = { [weak self] in self?.reload() }
         fill(with: cover)
     }
 
@@ -40,6 +42,7 @@ final class PreviewWebPane: NSView {
         if let loading, Date().timeIntervalSince(loading.start) > 1 { discardWebView() }
         if page != shown { coverPage("") }
         stopTimers()
+        requested = page
         loading = (page, Date())
         timers = [
             .scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
@@ -60,6 +63,12 @@ final class PreviewWebPane: NSView {
         discardWebView()
     }
 
+    private func reload() {
+        guard let requested else { return }
+        discardWebView()
+        show(requested.file, as: requested.format)
+    }
+
     private func makeWebView() -> PreviewWebView {
         let view = createWebView()
         view.onReveal = { [weak self] in self?.onReveal($0) }
@@ -78,8 +87,14 @@ final class PreviewWebPane: NSView {
         cover.isHidden = true
     }
 
+    /// Nothing is drawn while the window is out of sight, so there a loaded page counts as shown.
+    private var isLoadedOutOfSight: Bool {
+        webView?.isLoaded == true && window?.occlusionState.contains(.visible) != true
+    }
+
     private func retry() {
-        guard let page = loading?.page, webView?.isLoaded != true else { return }
+        guard let page = loading?.page else { return }
+        if isLoadedOutOfSight { return pageAppeared() }
         removeWebView()
         if page == shown { coverPage("正在加载…") }
         makeWebView().show(page.file, as: page.format)
@@ -87,8 +102,7 @@ final class PreviewWebPane: NSView {
 
     /// The page may still turn up later, and then takes the place of the message.
     private func timeLimitReached() {
-        // Nothing is drawn while the window is out of sight, so there a loaded page counts as shown.
-        if webView?.isLoaded == true, window?.occlusionState.contains(.visible) != true { return pageAppeared() }
+        if isLoadedOutOfSight { return pageAppeared() }
         coverPage(Self.failure)
     }
 
@@ -100,6 +114,7 @@ final class PreviewWebPane: NSView {
     private func coverPage(_ text: String) {
         shown = nil
         cover.text = text
+        cover.canReload = text == Self.failure
         cover.isHidden = false
     }
 
@@ -134,6 +149,32 @@ final class PreviewWebPane: NSView {
 
 /// Hides whatever is behind it.
 private final class PreviewCoverView: PreviewMessageView {
+    var onReload: () -> Void = {}
+    var canReload = false {
+        didSet { button.isHidden = !canReload }
+    }
+
+    private let button = NSButton(title: "重新加载", target: nil, action: nil)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        button.target = self
+        button.action = #selector(reload)
+        button.isHidden = true
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: centerXAnchor),
+            button.topAnchor.constraint(equalTo: centerYAnchor, constant: 18),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func reload() { onReload() }
+
     override func draw(_ dirtyRect: NSRect) {
         NSColor.textBackgroundColor.setFill()
         // The dirty area can reach past the view, over the header.
