@@ -236,6 +236,41 @@ final class FileOperationsTests: FolderTestCase {
         XCTAssertEqual(try names("a"), [])
     }
 
+    func testUndoBlockedByPermissionsCanBeRetried() throws {
+        let trashed = try file("a/f.txt", "kept"), a = trashed.deletingLastPathComponent()
+        let renamed = try operations.rename(file("b/old.txt"), to: "new.txt")
+        var history = UndoHistory()
+        history.record("重命名", renamed.changes)
+        history.record("删除", operations.moveToTrash([trashed]).changes)
+        func undo() throws -> OperationResult {
+            let entry = try XCTUnwrap(history.takeUndo())
+            let result = operations.revert(entry.changes)
+            history.finishedUndo(entry.title, result)
+            return result
+        }
+        func set(_ key: FileAttributeKey, _ value: Any, _ url: URL) throws {
+            try FileManager.default.setAttributes([key: value], ofItemAtPath: url.path)
+        }
+        defer {
+            try? set(.posixPermissions, 0o755, a)
+            try? set(.immutable, false, renamed.results[0])
+        }
+
+        try set(.posixPermissions, 0o555, a)
+        XCTAssertEqual(try undo().failures.first?.message, FileOperationError.folderNotWritable("a").errorDescription)
+        XCTAssertEqual(history.undoTitle, "删除")
+        try set(.posixPermissions, 0o755, a)
+        XCTAssertTrue(try undo().failures.isEmpty)
+        XCTAssertEqual(text("a/f.txt"), "kept")
+
+        try set(.immutable, true, renamed.results[0])
+        XCTAssertEqual(try undo().failures.first?.message, FileOperationError.locked("new.txt").errorDescription)
+        XCTAssertEqual(history.undoTitle, "重命名")
+        try set(.immutable, false, renamed.results[0])
+        XCTAssertTrue(try undo().failures.isEmpty)
+        XCTAssertEqual(try names("b"), ["old.txt"])
+    }
+
     func testUndoOfVanishedItemIsNotKept() throws {
         let created = try operations.createFile(named: "f.txt", in: folder("a"))
         try FileManager.default.removeItem(at: created.results[0])
