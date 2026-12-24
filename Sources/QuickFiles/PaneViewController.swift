@@ -148,10 +148,10 @@ final class PaneViewController: NSViewController {
         guard FileSystem.isDirectory(url) else {
             return OperationRunner.shared.showAlert("找不到这个文件夹。", url.path, in: view.window)
         }
+        AppDelegate.folders.noteVisit(url)
         if url.path == folder.path, names.isEmpty { return reload() }
         rememberSelection()
         tabs[activeTab].history.visit(url)
-        AppDelegate.folders.noteVisit(url)
         folderChanged(selecting: names)
     }
 
