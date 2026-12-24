@@ -24,7 +24,7 @@ final class PaneViewController: NSViewController {
     let pathBar = PathBarView()
     private let tabBar = TabBarView()
     private let statusLabel = NSTextField(labelWithString: "")
-    private lazy var cancelButton = NSButton.symbol("xmark.circle", "取消操作", target: self, action: #selector(cancelFileOperation))
+    private lazy var cancelButton = NSButton.symbol("xmark.circle", "取消操作（esc）", target: self, action: #selector(cancelFileOperation))
 
     private var tabs: [Tab]
     private var activeTab: Int
