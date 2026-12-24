@@ -77,36 +77,3 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item.action == #selector(clearRecents(_:)) ? !Self.folders.recents.isEmpty : true
     }
 }
-
-/// The tabs and panes of a window, remembered between launches.
-struct Session: Codable {
-    struct Pane: Codable {
-        var tabs: [String]
-        var activeTab: Int
-    }
-
-    var panes: [Pane]
-    var activePane: Int
-
-    init(panes: [Pane], activePane: Int) {
-        self.panes = panes
-        self.activePane = activePane
-    }
-
-    init(folder: URL) {
-        self.init(panes: [Pane(tabs: [folder.path], activeTab: 0)], activePane: 0)
-    }
-
-    static func load() -> Session {
-        if let data = UserDefaults.standard.data(forKey: "session"),
-           let session = try? JSONDecoder().decode(Session.self, from: data),
-           !session.panes.isEmpty, session.panes.allSatisfy({ !$0.tabs.isEmpty }) {
-            return session
-        }
-        return Session(folder: FileManager.default.homeDirectoryForCurrentUser)
-    }
-
-    func save() {
-        UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "session")
-    }
-}

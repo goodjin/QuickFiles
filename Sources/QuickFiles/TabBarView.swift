@@ -1,10 +1,12 @@
 import AppKit
+import QuickFilesCore
 
 /// The row of tabs above a pane. Hidden while there is only one tab.
 final class TabBarView: NSView {
     var onSelect: (Int) -> Void = { _ in }
     var onClose: (Int) -> Void = { _ in }
     var onNew: () -> Void = {}
+    var onDrop: (_ sources: [URL], _ folder: URL, TransferKind) -> Void = { _, _, _ in }
 
     private let stack = NSStackView()
 
@@ -32,16 +34,16 @@ final class TabBarView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(titles: [String], tooltips: [String], selected: Int) {
+    func update(folders: [URL], selected: Int) {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (index, title) in titles.enumerated() {
-            let tab = TabItemView(title: title, isSelected: index == selected)
-            tab.toolTip = tooltips[index]
+        for (index, folder) in folders.enumerated() {
+            let tab = TabItemView(folder: folder, isSelected: index == selected)
             tab.onSelect = { [weak self] in self?.onSelect(index) }
             tab.onClose = { [weak self] in self?.onClose(index) }
+            tab.onDrop = { [weak self] in self?.onDrop($0, folder, $1) }
             stack.addArrangedSubview(tab)
         }
-        isHidden = titles.count < 2
+        isHidden = folders.count < 2
     }
 
     @objc private func newTab() { onNew() }
@@ -50,12 +52,20 @@ final class TabBarView: NSView {
 private final class TabItemView: NSView {
     var onSelect: () -> Void = {}
     var onClose: () -> Void = {}
+    var onDrop: ([URL], TransferKind) -> Void = { _, _ in }
+    private let folder: URL
     private let isSelected: Bool
+    private var isDropTarget = false { didSet { needsDisplay = true } }
+    private var springTimer: Timer?
 
-    init(title: String, isSelected: Bool) {
+    init(folder: URL, isSelected: Bool) {
+        self.folder = folder
         self.isSelected = isSelected
+        let title = folder.displayName
         super.init(frame: .zero)
         wantsLayer = true
+        toolTip = folder.path
+        registerForDraggedTypes([.fileURL])
         layer?.cornerRadius = 5
 
         let label = NSTextField(labelWithString: title)
@@ -70,8 +80,9 @@ private final class TabItemView: NSView {
             addSubview(view)
         }
         let preferredWidth = widthAnchor.constraint(equalToConstant: 170)
-        // Stronger than hugging, yet weak enough not to widen the window when tabs run out of room.
-        preferredWidth.priority = .init(480)
+        // Weaker than what holds the panes' widths (250), so tabs shrink instead of pushing the divider.
+        preferredWidth.priority = .init(240)
+        label.setContentHuggingPriority(.init(1), for: .horizontal)
         NSLayoutConstraint.activate([
             preferredWidth,
             close.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
@@ -92,7 +103,7 @@ private final class TabItemView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
-        let color: NSColor = isSelected ? .unemphasizedSelectedContentBackgroundColor : .clear
+        let color: NSColor = isDropTarget ? .selectedContentBackgroundColor.withAlphaComponent(0.35) : isSelected ? .unemphasizedSelectedContentBackgroundColor : .clear
         layer?.backgroundColor = color.cgColor
     }
 
@@ -101,6 +112,41 @@ private final class TabItemView: NSView {
     override func accessibilityPerformPress() -> Bool { onSelect(); return true }
 
     @objc private func closeTab() { onClose() }
+
+    // MARK: Dropping files
+
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
+        if !isSelected {
+            // Resting on a tab opens it, so files can go into one of its folders.
+            let timer = Timer(timeInterval: 0.8, repeats: false) { [weak self] _ in self?.onSelect() }
+            RunLoop.main.add(timer, forMode: .common)
+            springTimer = timer
+        }
+        return draggingUpdated(info)
+    }
+
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+        let kind = FileDrop.kind(of: info, into: folder)
+        if isDropTarget != (kind != nil) { isDropTarget = kind != nil }
+        return kind?.dragOperation ?? []
+    }
+
+    override func draggingExited(_ info: NSDraggingInfo?) { endDrag() }
+    override func draggingEnded(_ info: NSDraggingInfo) { endDrag() }
+
+    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+        endDrag()
+        guard let kind = FileDrop.kind(of: info, into: folder) else { return false }
+        let sources = FileClipboard.urls(on: info.draggingPasteboard)
+        DispatchQueue.main.async { [onDrop] in onDrop(sources, kind) }
+        return true
+    }
+
+    private func endDrag() {
+        springTimer?.invalidate()
+        springTimer = nil
+        isDropTarget = false
+    }
 }
 
 extension NSButton {

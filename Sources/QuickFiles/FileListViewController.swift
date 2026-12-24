@@ -13,8 +13,12 @@ final class FileListViewController: NSViewController {
     var onSwitchPane: () -> Void = {}
     var onQuickLook: () -> Void = {}
     var onSelectionChange: () -> Void = {}
+    var onSort: () -> Void = {}
     var onRename: (FileItem, String) -> Void = { _, _ in }
     var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
+    /// False while the list still shows the folder just left.
+    var acceptsDrops: () -> Bool = { true }
+    private var dropTarget: URL?
 
     let table = FileTableView()
     private let message = NSTextField(wrappingLabelWithString: "")
@@ -22,7 +26,10 @@ final class FileListViewController: NSViewController {
 
     private(set) var folder = FileManager.default.homeDirectoryForCurrentUser
     private(set) var items: [FileItem] = []
-    private var sortOrder = SortOrder()
+    /// Set before the view loads to start with another order.
+    var sortOrder = SortOrder()
+    /// Where the arrow keys carry on after the selected files have been moved away.
+    private var resumeRow: Int?
     private var editingRow: Int?
     private var renameWasCancelled = false
     private var pendingItems: [FileItem]?
@@ -47,7 +54,7 @@ final class FileListViewController: NSViewController {
             if id == "size" { column.headerCell.alignment = .right }
             table.addTableColumn(column)
         }
-        table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+        table.sortDescriptors = [NSSortDescriptor(key: sortOrder.key.rawValue, ascending: sortOrder.ascending)]
         table.style = .fullWidth
         table.rowHeight = 24
         table.usesAlternatingRowBackgroundColors = true
@@ -117,8 +124,21 @@ final class FileListViewController: NSViewController {
 
     var isRenaming: Bool { editingRow != nil }
 
+    var scrollOffset: CGFloat {
+        get { table.enclosingScrollView?.contentView.bounds.minY ?? 0 }
+        set {
+            guard let scroll = table.enclosingScrollView else { return }
+            view.layoutSubtreeIfNeeded()
+            var bounds = scroll.contentView.bounds
+            bounds.origin.y = newValue
+            scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
     /// Shows a folder's contents. `selection` holds names; nil keeps what is selected now.
-    func show(_ newItems: [FileItem], in newFolder: URL, selection: [String]?) {
+    /// Scrolls to `offset`, or without one to a given selection.
+    func show(_ newItems: [FileItem], in newFolder: URL, selection: [String]?, offset: CGFloat? = nil) {
         if isRenaming {
             if newFolder.path == folder.path, selection == nil {
                 pendingItems = newItems
@@ -127,10 +147,14 @@ final class FileListViewController: NSViewController {
             cancelRename()
         }
         let names = Set(selection ?? selectedItems.map(\.name))
+        let firstSelected = table.selectedRowIndexes.first ?? resumeRow
+        let isSameFolder = newFolder.path == folder.path
         folder = newFolder
         items = DirectoryLister.sorted(newItems, by: sortOrder)
         showMessage(items.isEmpty ? "空文件夹" : nil)
-        reload(selecting: names, scroll: selection != nil)
+        reload(selecting: names, scroll: selection != nil && offset == nil)
+        if let offset { scrollOffset = offset }
+        resumeRow = isSameFolder && table.selectedRow < 0 ? firstSelected : nil
     }
 
     func show(_ problem: Problem, in newFolder: URL) {
@@ -213,6 +237,11 @@ final class FileListViewController: NSViewController {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard modifiers.isEmpty else { return false }
         switch event.keyCode {
+        case 125, 126:
+            guard let row = resumeRow, table.selectedRow < 0, !items.isEmpty else { return false }
+            let target = min(max(event.keyCode == 125 ? row : row - 1, 0), items.count - 1)
+            table.selectRowIndexes([target], byExtendingSelection: false)
+            table.scrollRowToVisible(target)
         case 36, 76: renameSelected()
         case 48: onSwitchPane()
         case 49: onQuickLook()
@@ -299,7 +328,10 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         return cell
     }
 
-    func tableViewSelectionDidChange(_ notification: Notification) { onSelectionChange() }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        if table.selectedRow >= 0 { resumeRow = nil }
+        onSelectionChange()
+    }
 
     func tableView(_ tableView: NSTableView, typeSelectStringFor column: NSTableColumn?, row: Int) -> String? {
         column?.identifier.rawValue == "name" && items.indices.contains(row) ? items[row].name : nil
@@ -312,6 +344,8 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         let names = Set(selectedItems.map(\.name))
         items = DirectoryLister.sorted(items, by: sortOrder)
         reload(selecting: names, scroll: false)
+        resumeRow = nil
+        onSort()
     }
 
     // MARK: Drag and drop
@@ -322,33 +356,24 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
-        let sources = FileClipboard.urls(on: info.draggingPasteboard)
+        dropTarget = nil
+        guard acceptsDrops() else { return [] }
         let onFolder = operation == .on && items.indices.contains(row) && items[row].isFolder
         if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
         let target = onFolder ? items[row].url : folder
-        guard !sources.isEmpty, !sources.contains(where: { FileSystem.isDescendant(target, of: $0) }) else { return [] }
-
-        switch dropKind(sources, target, allowed: info.draggingSourceOperationMask) {
-        case .copy:
-            return .copy
-        case .move:
-            let alreadyThere = sources.allSatisfy { FileSystem.isSameItem($0.deletingLastPathComponent(), target) }
-            return alreadyThere ? [] : .move
-        }
+        guard let kind = FileDrop.kind(of: info, into: target) else { return [] }
+        dropTarget = target
+        return kind.dragOperation
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
-        let sources = FileClipboard.urls(on: info.draggingPasteboard)
         let target = items.indices.contains(row) ? items[row].url : folder
-        let kind = dropKind(sources, target, allowed: info.draggingSourceOperationMask)
+        // The list may have changed since the drop was validated, so the row can mean something else by now.
+        guard acceptsDrops(), target == dropTarget, let kind = FileDrop.kind(of: info, into: target) else { return false }
+        let sources = FileClipboard.urls(on: info.draggingPasteboard)
         DispatchQueue.main.async { [self] in onDrop(sources, target, kind) }
         return true
-    }
-
-    /// Like Finder: move within a disk, copy between disks. Holding Option leaves only `.copy` allowed.
-    private func dropKind(_ sources: [URL], _ target: URL, allowed: NSDragOperation) -> TransferKind {
-        allowed.contains(.move) && sources.allSatisfy { FileSystem.isSameVolume($0, target) } ? .move : .copy
     }
 }
 
