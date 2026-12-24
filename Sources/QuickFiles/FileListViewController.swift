@@ -273,6 +273,7 @@ final class FileListViewController: NSViewController {
         case 48: onSwitchPane()
         case 49: onQuickLook()
         case 51: onUp()
+        case 53 where OperationRunner.shared.isBusy: OperationRunner.shared.cancel()
         default: return false
         }
         return true
