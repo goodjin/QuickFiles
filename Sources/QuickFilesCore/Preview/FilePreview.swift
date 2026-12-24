@@ -51,6 +51,9 @@ public struct FilePreview {
             }
             if hasRichPreview(url) { return FilePreview(.quickLook) }
             return TextDecoder.looksLikeText(try read(url, upTo: 8192)) ? try source(url, size) : FilePreview(.quickLook)
+        } catch CocoaError.fileReadNoPermission {
+            // The system describes this as a missing permission to save.
+            return FilePreview(.message("没有读取这个文件的权限"))
         } catch {
             return FilePreview(.message("无法读取这个文件\n\(error.localizedDescription)"))
         }

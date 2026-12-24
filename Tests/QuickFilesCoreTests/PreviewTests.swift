@@ -40,6 +40,7 @@ final class PreviewTests: FolderTestCase {
         XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
         let locked = try file("locked.html", "x")
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        guard case .message("没有读取这个文件的权限") = FilePreview.load(locked, showsSource: false).content else { return XCTFail() }
         for url in [pipe, locked, try file("empty.csv", ""), root.appendingPathComponent("missing")] {
             guard case .message = FilePreview.load(url, showsSource: false).content else { return XCTFail(url.path) }
         }
