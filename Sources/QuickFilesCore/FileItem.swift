@@ -12,8 +12,6 @@ public struct FileItem: Equatable {
     public let size: Int64?
     public let modified: Date?
     public let kind: String
-    /// Files with the same value look the same, so they can share one icon. Nil when the file needs its own.
-    public let iconGroup: String?
 
     static let resourceKeys: Set<URLResourceKey> = [
         .isDirectoryKey, .isPackageKey, .isHiddenKey, .fileSizeKey,
@@ -37,10 +35,9 @@ public struct FileItem: Equatable {
         size = values?.isDirectory == true ? nil : values?.fileSize.map(Int64.init)
         modified = values?.contentModificationDate
         kind = values?.localizedTypeDescription ?? ""
-        iconGroup = nil
     }
 
-    init(folder: URL, name: String, isFolder: Bool, isHidden: Bool, size: Int64?, modified: Date?, kind: String, iconGroup: String?) {
+    init(folder: URL, name: String, isFolder: Bool, isHidden: Bool, size: Int64?, modified: Date?, kind: String) {
         self.folder = folder
         exactURL = nil
         self.name = name
@@ -49,7 +46,6 @@ public struct FileItem: Equatable {
         self.size = size
         self.modified = modified
         self.kind = kind
-        self.iconGroup = iconGroup
     }
 
     public static func == (a: FileItem, b: FileItem) -> Bool {

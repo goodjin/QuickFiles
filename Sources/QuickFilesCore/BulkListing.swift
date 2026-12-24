@@ -22,11 +22,6 @@ enum BulkListing {
         let isSuffixWholeName: Bool
     }
 
-    private struct Kind {
-        let name: String
-        let iconGroup: String?
-    }
-
     /// Returns nil when the folder cannot be read this way.
     static func items(in folder: URL, showHidden: Bool) -> [FileItem]? {
         let descriptor = open(folder.resolvingSymlinksInPath().path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
@@ -44,7 +39,7 @@ enum BulkListing {
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16)
         defer { buffer.deallocate() }
         var items: [FileItem] = []
-        var kinds: [KindKey: Kind] = [:]
+        var kinds: [KindKey: String] = [:]
         while true {
             let count = getattrlistbulk(descriptor, &request, buffer, capacity, 0)
             guard count >= 0 else { return nil }
@@ -97,7 +92,7 @@ enum BulkListing {
         return entry
     }
 
-    private static func item(_ entry: Entry, in folder: URL, kinds: inout [KindKey: Kind]) -> FileItem {
+    private static func item(_ entry: Entry, in folder: URL, kinds: inout [KindKey: String]) -> FileItem {
         let isDirectory = entry.type == VDIR.rawValue
         let dot = entry.name.utf8.lastIndex(of: UInt8(ascii: "."))
         // Aliases, bundles and items hidden by Finder are marked in the Finder flags.
@@ -114,22 +109,12 @@ enum BulkListing {
             suffix: dot.map { entry.name[$0...] } ?? (isDirectory || !isWord(entry.name) ? "" : entry.name[...]),
             isSuffixWholeName: dot == entry.name.startIndex
         )
-        let kind: Kind
-        if let known = kinds[key] {
-            kind = known
-        } else {
-            let example = FileItem(url: folder.appendingPathComponent(entry.name, isDirectory: isDirectory))
-            // Folders such as Downloads have icons of their own.
-            kind = Kind(name: example.kind, iconGroup: isDirectory ? nil
-                : "\(key.isExecutable) \(key.finderType) \(key.isSuffixWholeName) \(key.suffix)")
-            kinds[key] = kind
-        }
-        let hasCustomIcon = entry.finderInfo.flags & 0x0400 != 0
+        let kind = kinds[key] ?? FileItem(url: folder.appendingPathComponent(entry.name, isDirectory: isDirectory)).kind
+        kinds[key] = kind
         return FileItem(
             folder: folder, name: entry.name, isFolder: isDirectory,
             isHidden: entry.name.hasPrefix(".") || entry.flags & UInt32(UF_HIDDEN) != 0,
-            size: isDirectory ? nil : entry.size, modified: entry.modified, kind: kind.name,
-            iconGroup: hasCustomIcon ? nil : kind.iconGroup
+            size: isDirectory ? nil : entry.size, modified: entry.modified, kind: kind
         )
     }
 
