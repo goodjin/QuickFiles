@@ -16,6 +16,9 @@ final class FileListViewController: NSViewController {
     var onSort: () -> Void = {}
     var onRename: (FileItem, String) -> Void = { _, _ in }
     var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
+    /// False while the list still shows the folder just left.
+    var acceptsDrops: () -> Bool = { true }
+    private var dropTarget: URL?
 
     let table = FileTableView()
     private let message = NSTextField(wrappingLabelWithString: "")
@@ -352,15 +355,21 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        dropTarget = nil
+        guard acceptsDrops() else { return [] }
         let onFolder = operation == .on && items.indices.contains(row) && items[row].isFolder
         if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
-        return FileDrop.kind(of: info, into: onFolder ? items[row].url : folder)?.dragOperation ?? []
+        let target = onFolder ? items[row].url : folder
+        guard let kind = FileDrop.kind(of: info, into: target) else { return [] }
+        dropTarget = target
+        return kind.dragOperation
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
         let target = items.indices.contains(row) ? items[row].url : folder
-        guard let kind = FileDrop.kind(of: info, into: target) else { return false }
+        // The list may have changed since the drop was validated, so the row can mean something else by now.
+        guard acceptsDrops(), target == dropTarget, let kind = FileDrop.kind(of: info, into: target) else { return false }
         let sources = FileClipboard.urls(on: info.draggingPasteboard)
         DispatchQueue.main.async { [self] in onDrop(sources, target, kind) }
         return true

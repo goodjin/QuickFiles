@@ -127,6 +127,7 @@ final class PaneViewController: NSViewController {
             }, completion: { [weak self] in self?.reload(selecting: $0.results) })
         }
         list.onSort = { [weak self] in self?.onChange() }
+        list.acceptsDrops = { [weak self] in self.map { $0.list.folder.path == $0.folder.path } ?? false }
         list.onDrop = { [weak self] in self?.drop($0, into: $1, $2) }
 
         observers = [
