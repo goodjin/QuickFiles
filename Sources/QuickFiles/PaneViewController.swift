@@ -169,9 +169,10 @@ final class PaneViewController: NSViewController {
             NSSound.beep()
             return onChange()
         }
-        // Coming back to a parent selects the folder just left.
+        // Without a remembered selection, coming back to a parent selects the folder just left.
         let isParent = previous.deletingLastPathComponent().path == folder.path
-        folderChanged(selecting: isParent ? [previous.lastPathComponent] : tabs[activeTab].selection)
+        let remembered = tabs[activeTab].selection
+        folderChanged(selecting: remembered.isEmpty && isParent ? [previous.lastPathComponent] : remembered)
     }
 
     func open(_ items: [FileItem], inNewTab: Bool) {
