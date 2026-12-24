@@ -15,8 +15,11 @@ public struct FileItem: Equatable {
         .contentModificationDateKey, .localizedTypeDescriptionKey, .isSymbolicLinkKey,
     ]
 
-    public init(url: URL) {
-        let values = try? url.resourceValues(forKeys: Self.resourceKeys)
+    public init(url: URL) { self.init(url: url, listedAs: url) }
+
+    /// `listedURL` is the same item as returned by a directory listing, which already carries its details.
+    init(url: URL, listedAs listedURL: URL) {
+        let values = try? listedURL.resourceValues(forKeys: Self.resourceKeys)
         self.url = url
         name = url.lastPathComponent
         if values?.isSymbolicLink == true {
@@ -54,7 +57,10 @@ public enum DirectoryLister {
                 at: folder.resolvingSymlinksInPath(),
                 includingPropertiesForKeys: Array(FileItem.resourceKeys)
             )
-            .map { FileItem(url: folder.appendingPathComponent($0.lastPathComponent)) }
+            .map {
+                let url = folder.appendingPathComponent($0.lastPathComponent, isDirectory: $0.hasDirectoryPath)
+                return FileItem(url: url, listedAs: $0)
+            }
             .filter { showHidden || !$0.isHidden }
     }
 
