@@ -35,6 +35,19 @@ final class BrowsingTests: FolderTestCase {
         XCTAssertFalse(history.canGoForward)
     }
 
+    func testReplacingADeletedFolderDoesNotTrapGoingBack() {
+        let a = URL(fileURLWithPath: "/a"), parent = URL(fileURLWithPath: "/p"), gone = URL(fileURLWithPath: "/p/gone")
+        var history = NavigationHistory(a)
+        history.visit(parent)
+        history.visit(gone)
+        history.visit(URL(fileURLWithPath: "/c"))
+        history.goBack()
+        history.replaceCurrent(with: parent)
+        XCTAssertEqual(history.current, parent)
+        history.goBack()
+        XCTAssertEqual(history.current, a)
+    }
+
     func testFolderStore() throws {
         let suite = "QuickFilesTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -130,7 +143,9 @@ final class BrowsingTests: FolderTestCase {
         XCTAssertNil(history.undoTitle)
         history.record("新建", [change])
         let entry = history.takeUndo()!
-        history.finishedUndo(entry.title, [change])
+        var result = OperationResult()
+        result.changes = [change]
+        history.finishedUndo(entry.title, result)
         XCTAssertEqual(history.redoTitle, "新建")
         history.record("移动", [change])
         XCTAssertNil(history.redoTitle)

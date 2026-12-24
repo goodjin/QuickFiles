@@ -46,6 +46,8 @@ final class PaneViewController: NSViewController {
     var folder: URL { tabs[activeTab].history.current }
     var canGoBack: Bool { tabs[activeTab].history.canGoBack }
     var canGoForward: Bool { tabs[activeTab].history.canGoForward }
+    /// Empty while another folder is loading, so that actions never hit files of the folder just left.
+    var selectedItems: [FileItem] { list.folder.path == folder.path ? list.selectedItems : [] }
     var tabCount: Int { tabs.count }
     var session: Session.Pane { Session.Pane(tabs: tabs.map(\.history.current.path), activeTab: activeTab) }
 

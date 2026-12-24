@@ -4,16 +4,15 @@ import AppKit
 enum FileClipboard {
     static let didChange = Notification.Name("FileClipboardDidChange")
 
-    private static let cutMarker = NSPasteboard.PasteboardType("com.goodjin.quickfiles.cut")
+    /// The clipboard's change count right after our own cut. Kept in memory, because a marker on the
+    /// clipboard itself could be written by any app and would make a plain paste move files.
+    private static var cutChangeCount: Int?
     private static var pasteboard: NSPasteboard { .general }
 
     static func write(_ urls: [URL], cut: Bool) {
         pasteboard.clearContents()
         pasteboard.writeObjects(urls as [NSURL])
-        if cut {
-            pasteboard.addTypes([cutMarker], owner: nil)
-            pasteboard.setString("1", forType: cutMarker)
-        }
+        cutChangeCount = cut ? pasteboard.changeCount : nil
         NotificationCenter.default.post(name: didChange, object: nil)
     }
 
@@ -23,8 +22,9 @@ enum FileClipboard {
 
     static var urls: [URL] { urls(on: pasteboard) }
 
-    /// The marker vanishes as soon as anything else is copied, so it always describes the current files.
-    static var isCut: Bool { pasteboard.types?.contains(cutMarker) == true }
+    static var changeCount: Int { pasteboard.changeCount }
+
+    static var isCut: Bool { cutChangeCount == pasteboard.changeCount }
 
     static func clear() {
         pasteboard.clearContents()
