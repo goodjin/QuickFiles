@@ -1,0 +1,380 @@
+import AppKit
+import QuickFilesCore
+
+/// The sortable file table of one pane.
+final class FileListViewController: NSViewController {
+    enum Problem {
+        case noPermission, other(String)
+    }
+
+    var onFocus: () -> Void = {}
+    var onOpen: ([FileItem], _ inNewTab: Bool) -> Void = { _, _ in }
+    var onUp: () -> Void = {}
+    var onSwitchPane: () -> Void = {}
+    var onQuickLook: () -> Void = {}
+    var onSelectionChange: () -> Void = {}
+    var onRename: (FileItem, String) -> Void = { _, _ in }
+    var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
+
+    let table = FileTableView()
+    private let message = NSTextField(wrappingLabelWithString: "")
+    private let settingsButton = NSButton(title: "打开隐私设置…", target: nil, action: nil)
+
+    private(set) var folder = FileManager.default.homeDirectoryForCurrentUser
+    private(set) var items: [FileItem] = []
+    private var sortOrder = SortOrder()
+    private var editingRow: Int?
+    private var renameWasCancelled = false
+    private var pendingItems: [FileItem]?
+    private var fittedWidth: CGFloat = 0
+    private var clipboardObserver: NSObjectProtocol?
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    override func loadView() {
+        for (id, title, width, minimum) in [
+            ("name", "名称", 320, 120), ("modified", "修改日期", 122, 90), ("size", "大小", 70, 60), ("kind", "种类", 90, 60),
+        ] as [(String, String, CGFloat, CGFloat)] {
+            let column = NSTableColumn(identifier: .init(id))
+            column.title = title
+            column.width = width
+            column.minWidth = minimum
+            column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: id == "name" || id == "kind")
+            if id == "size" { column.headerCell.alignment = .right }
+            table.addTableColumn(column)
+        }
+        table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
+        table.style = .fullWidth
+        table.rowHeight = 24
+        table.usesAlternatingRowBackgroundColors = true
+        table.allowsMultipleSelection = true
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(doubleClicked)
+        table.registerForDraggedTypes([.fileURL])
+        table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
+        table.setDraggingSourceOperationMask([.copy, .move, .link], forLocal: false)
+        table.setAccessibilityLabel("文件列表")
+        table.controller = self
+
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+
+        message.alignment = .center
+        message.textColor = .secondaryLabelColor
+        settingsButton.target = self
+        settingsButton.action = #selector(openPrivacySettings)
+        let overlay = NSStackView(views: [message, settingsButton])
+        overlay.orientation = .vertical
+        let container = NSView()
+        for child in [scroll, overlay] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(child)
+        }
+        NSLayoutConstraint.activate([
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: container.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            overlay.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            overlay.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            overlay.widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, constant: -40),
+        ])
+        view = container
+        showMessage(nil)
+
+        clipboardObserver = NotificationCenter.default.addObserver(
+            forName: FileClipboard.didChange, object: nil, queue: .main
+        ) { [weak self] _ in self?.refreshVisibleCells() }
+    }
+
+    deinit { clipboardObserver.map(NotificationCenter.default.removeObserver) }
+
+    /// The name column takes whatever width the others leave.
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard let width = table.enclosingScrollView?.contentSize.width, width != fittedWidth else { return }
+        fittedWidth = width
+        let others = table.tableColumns.dropFirst().reduce(0) { $0 + $1.width }
+        let spacing = table.intercellSpacing.width * CGFloat(table.numberOfColumns)
+        table.tableColumns[0].width = max(table.tableColumns[0].minWidth, width - others - spacing)
+    }
+
+    // MARK: Content
+
+    var selectedItems: [FileItem] {
+        table.selectedRowIndexes.compactMap { items.indices.contains($0) ? items[$0] : nil }
+    }
+
+    var isRenaming: Bool { editingRow != nil }
+
+    /// Shows a folder's contents. `selection` holds names; nil keeps what is selected now.
+    func show(_ newItems: [FileItem], in newFolder: URL, selection: [String]?) {
+        if isRenaming {
+            if newFolder.path == folder.path, selection == nil {
+                pendingItems = newItems
+                return
+            }
+            cancelRename()
+        }
+        let names = Set(selection ?? selectedItems.map(\.name))
+        folder = newFolder
+        items = DirectoryLister.sorted(newItems, by: sortOrder)
+        showMessage(items.isEmpty ? "空文件夹" : nil)
+        reload(selecting: names, scroll: selection != nil)
+    }
+
+    func show(_ problem: Problem, in newFolder: URL) {
+        cancelRename()
+        folder = newFolder
+        items = []
+        reload(selecting: [], scroll: false)
+        switch problem {
+        case .noPermission:
+            showMessage("没有权限查看这个文件夹。\n可以在“隐私与安全性 → 完全磁盘访问权限”里允许 QuickFiles。")
+            settingsButton.isHidden = false
+        case .other(let text):
+            showMessage(text)
+        }
+    }
+
+    private func reload(selecting names: Set<String>, scroll: Bool) {
+        table.reloadData()
+        let rows = IndexSet(items.indices.filter { names.contains(items[$0].name) })
+        table.selectRowIndexes(rows, byExtendingSelection: false)
+        if scroll { table.scrollRowToVisible(rows.first ?? 0) }
+        onSelectionChange()
+    }
+
+    private func refreshVisibleCells() {
+        guard !isRenaming, !items.isEmpty else { return }
+        let rows = table.rows(in: table.visibleRect)
+        guard let range = Range(rows) else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: range), columnIndexes: [0])
+    }
+
+    private func showMessage(_ text: String?) {
+        message.stringValue = text ?? ""
+        message.isHidden = text == nil
+        settingsButton.isHidden = true
+    }
+
+    @objc private func openPrivacySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+    }
+
+    @objc private func doubleClicked() {
+        guard items.indices.contains(table.clickedRow) else { return }
+        onOpen([items[table.clickedRow]], NSEvent.modifierFlags.contains(.command))
+    }
+
+    // MARK: Renaming
+
+    func renameSelected() {
+        guard table.selectedRowIndexes.count == 1, !isRenaming else { return }
+        let row = table.selectedRow
+        table.scrollRowToVisible(row)
+        guard let field = nameField(row) else { return }
+        editingRow = row
+        renameWasCancelled = false
+        field.isEditable = true
+        field.stringValue = items[row].name
+        guard view.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() else {
+            field.isEditable = false
+            editingRow = nil
+            return
+        }
+        let stem = FileNaming.split(items[row].name, isFolder: items[row].isFolder).stem
+        editor.selectedRange = NSRange(location: 0, length: (stem as NSString).length)
+    }
+
+    private func nameField(_ row: Int) -> NSTextField? {
+        (table.view(atColumn: table.column(withIdentifier: .init("name")), row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
+    }
+
+    private func cancelRename() {
+        guard isRenaming else { return }
+        renameWasCancelled = true
+        view.window?.makeFirstResponder(table)
+    }
+
+    fileprivate func handleKey(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard modifiers.isEmpty else { return false }
+        switch event.keyCode {
+        case 36, 76: renameSelected()
+        case 48: onSwitchPane()
+        case 49: onQuickLook()
+        case 51: onUp()
+        default: return false
+        }
+        return true
+    }
+}
+
+extension FileListViewController: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        cancelRename()
+        return true
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let row = editingRow, let field = notification.object as? NSTextField else { return }
+        editingRow = nil
+        field.isEditable = false
+        let item = items[row]
+        let name = field.stringValue
+        field.stringValue = item.name
+        let newItems = pendingItems
+        pendingItems = nil
+
+        // Return and Tab leave focus nowhere useful; a click elsewhere has already chosen its own target.
+        let movement = notification.userInfo?["NSTextMovement"] as? Int
+        if movement == NSReturnTextMovement || movement == NSTabTextMovement || movement == NSBacktabTextMovement {
+            DispatchQueue.main.async { [self] in view.window?.makeFirstResponder(table) }
+        }
+        if !renameWasCancelled, !name.isEmpty, name != item.name { onRename(item, name) }
+        if let newItems { DispatchQueue.main.async { [self] in show(newItems, in: folder, selection: nil) } }
+    }
+}
+
+extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        guard let column, items.indices.contains(row) else { return nil }
+        let item = items[row]
+        if column.identifier.rawValue == "name" {
+            let cell = IconCellView.make(in: tableView)
+            cell.imageView?.image = item.url.icon(size: 16)
+            cell.textField?.stringValue = item.name
+            cell.textField?.isEditable = false
+            cell.textField?.delegate = self
+            let isDimmed = item.isHidden || FileClipboard.isCut && cutPaths.contains(item.url.path)
+            cell.alphaValue = isDimmed ? 0.5 : 1
+            return cell
+        }
+        let identifier = NSUserInterfaceItemIdentifier("detail-\(column.identifier.rawValue)")
+        let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView
+            ?? makeDetailCell(identifier, alignment: column.identifier.rawValue == "size" ? .right : .left)
+        switch column.identifier.rawValue {
+        case "modified": cell.textField?.stringValue = item.modified.map(Self.dateFormatter.string) ?? "—"
+        case "size": cell.textField?.stringValue = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
+        default: cell.textField?.stringValue = item.kind
+        }
+        return cell
+    }
+
+    private var cutPaths: Set<String> { Set(FileClipboard.urls.map(\.path)) }
+
+    private func makeDetailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NSTableCellView {
+        let cell = NSTableCellView()
+        cell.identifier = identifier
+        let label = NSTextField(labelWithString: "")
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        label.textColor = .secondaryLabelColor
+        label.alignment = alignment
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        cell.textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { onSelectionChange() }
+
+    func tableView(_ tableView: NSTableView, typeSelectStringFor column: NSTableColumn?, row: Int) -> String? {
+        column?.identifier.rawValue == "name" && items.indices.contains(row) ? items[row].name : nil
+    }
+
+    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
+        guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key.flatMap(SortKey.init) else { return }
+        sortOrder = SortOrder(key: key, ascending: descriptor.ascending)
+        cancelRename()
+        let names = Set(selectedItems.map(\.name))
+        items = DirectoryLister.sorted(items, by: sortOrder)
+        reload(selecting: names, scroll: false)
+    }
+
+    // MARK: Drag and drop
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        items[row].url as NSURL
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+                   proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        let sources = FileClipboard.urls(on: info.draggingPasteboard)
+        let onFolder = operation == .on && items.indices.contains(row) && items[row].isFolder
+        if !onFolder { tableView.setDropRow(-1, dropOperation: .on) }
+        let target = onFolder ? items[row].url : folder
+        guard !sources.isEmpty, !sources.contains(where: { FileSystem.isDescendant(target, of: $0) }) else { return [] }
+
+        switch dropKind(sources, target, allowed: info.draggingSourceOperationMask) {
+        case .copy:
+            return .copy
+        case .move:
+            let alreadyThere = sources.allSatisfy { FileSystem.isSameItem($0.deletingLastPathComponent(), target) }
+            return alreadyThere ? [] : .move
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+                   dropOperation: NSTableView.DropOperation) -> Bool {
+        let sources = FileClipboard.urls(on: info.draggingPasteboard)
+        let target = items.indices.contains(row) ? items[row].url : folder
+        let kind = dropKind(sources, target, allowed: info.draggingSourceOperationMask)
+        DispatchQueue.main.async { [self] in onDrop(sources, target, kind) }
+        return true
+    }
+
+    /// Like Finder: move within a disk, copy between disks. Holding Option leaves only `.copy` allowed.
+    private func dropKind(_ sources: [URL], _ target: URL, allowed: NSDragOperation) -> TransferKind {
+        allowed.contains(.move) && sources.allSatisfy { FileSystem.isSameVolume($0, target) } ? .move : .copy
+    }
+}
+
+final class FileTableView: NSTableView {
+    weak var controller: FileListViewController?
+
+    override func keyDown(with event: NSEvent) {
+        if controller?.handleKey(event) != true { super.keyDown(with: event) }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { controller?.onFocus() }
+        return accepted
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        controller?.onFocus()
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        if row < 0 {
+            deselectAll(nil)
+        } else if !isRowSelected(row) {
+            selectRowIndexes([row], byExtendingSelection: false)
+        }
+        return MainMenu.contextMenu(hasSelection: row >= 0)
+    }
+}

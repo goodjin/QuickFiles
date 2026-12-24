@@ -1,0 +1,156 @@
+import AppKit
+import QuickFilesCore
+
+/// Runs file operations off the main thread, one at a time, and owns the undo history.
+final class OperationRunner {
+    static let shared = OperationRunner()
+    static let didChange = Notification.Name("OperationRunnerDidChange")
+
+    typealias Work = (FileOperations, CancellationFlag, @escaping FileOperations.Progress) -> OperationResult
+
+    private let queue = DispatchQueue(label: "QuickFiles.operations", qos: .userInitiated)
+    private let operations = FileOperations()
+    private var history = UndoHistory()
+    private var cancellation = CancellationFlag()
+
+    private(set) var isBusy = false
+    /// What is running right now, e.g. "正在拷贝 2/10：照片".
+    private(set) var status: String?
+
+    var undoTitle: String? { isBusy ? nil : history.undoTitle }
+    var redoTitle: String? { isBusy ? nil : history.redoTitle }
+
+    func cancel() { cancellation.cancel() }
+
+    // MARK: Actions
+
+    func perform(
+        _ title: String, status: String, in window: NSWindow?,
+        work: @escaping (FileOperations) throws -> OperationResult,
+        completion: @escaping (OperationResult) -> Void = { _ in }
+    ) {
+        run(status, window, work: { operations, _, _ in
+            do {
+                return try work(operations)
+            } catch {
+                var result = OperationResult()
+                result.failures = [FileFailure(url: URL(fileURLWithPath: "/"), message: error.localizedDescription)]
+                return result
+            }
+        }, completion: { [self] result in
+            history.record(title, result.changes)
+            completion(result)
+        })
+    }
+
+    func transfer(
+        _ sources: [URL], into folder: URL, kind: TransferKind, in window: NSWindow?,
+        completion: @escaping (OperationResult) -> Void = { _ in }
+    ) {
+        guard !sources.isEmpty else { return }
+        let verb = kind == .copy ? "拷贝" : "移动"
+        let title = sources.count == 1 ? "\(verb)“\(sources[0].lastPathComponent)”" : "\(verb) \(sources.count) 项"
+        askAboutConflicts(operations.conflicts(sources, into: folder, kind: kind), in: window) { [self] policy in
+            run("正在\(verb)…", window, work: { [self] operations, cancellation, _ in
+                operations.transfer(sources, into: folder, kind: kind, policy: policy, cancellation: cancellation) {
+                    done, total, name in
+                    let text = total == 1 ? "正在\(verb)：\(name)" : "正在\(verb) \(done + 1)/\(total)：\(name)"
+                    DispatchQueue.main.async { self.update(text) }
+                }
+            }, completion: { [self] result in
+                history.record(title, result.changes)
+                completion(result)
+            })
+        }
+    }
+
+    func undo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
+        guard !isBusy, let entry = history.takeUndo() else { return NSSound.beep() }
+        run("正在撤销\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
+            completion: { [self] result in
+                history.finishedUndo(entry.title, result.changes)
+                completion(result)
+            })
+    }
+
+    func redo(in window: NSWindow?, completion: @escaping (OperationResult) -> Void) {
+        guard !isBusy, let entry = history.takeRedo() else { return NSSound.beep() }
+        run("正在重做\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
+            completion: { [self] result in
+                history.finishedRedo(entry.title, result.changes)
+                completion(result)
+            })
+    }
+
+    // MARK: Running
+
+    private func run(
+        _ status: String, _ window: NSWindow?, work: @escaping Work,
+        completion: @escaping (OperationResult) -> Void
+    ) {
+        guard !isBusy else {
+            return showAlert("请等当前的文件操作完成。", "一次只能进行一个文件操作。", in: window)
+        }
+        isBusy = true
+        let flag = CancellationFlag()
+        cancellation = flag
+        update(status)
+        queue.async { [self] in
+            let result = work(operations, flag) { _, _, _ in }
+            DispatchQueue.main.async { [self] in
+                isBusy = false
+                update(nil)
+                completion(result)
+                report(result.failures, in: window)
+            }
+        }
+    }
+
+    private func update(_ text: String?) {
+        // A late progress message must not outlive its operation.
+        status = isBusy ? text : nil
+        NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+
+    // MARK: Alerts
+
+    private func askAboutConflicts(_ conflicts: [URL], in window: NSWindow?, then proceed: @escaping (ConflictPolicy) -> Void) {
+        guard !conflicts.isEmpty else { return proceed(.keepBoth) }
+        let alert = NSAlert()
+        alert.messageText = conflicts.count == 1
+            ? "这里已经有“\(conflicts[0].lastPathComponent)”。"
+            : "这里已经有 \(conflicts.count) 个同名项目。"
+        alert.informativeText = "选择“替换”时，原有项目会移到废纸篓，可以撤销。"
+        alert.addButton(withTitle: "保留两者")
+        alert.addButton(withTitle: "替换")
+        alert.addButton(withTitle: "跳过")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        let policies: [ConflictPolicy] = [.keepBoth, .replace, .skip]
+        present(alert, in: window) { response in
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            if policies.indices.contains(index) { proceed(policies[index]) }
+        }
+    }
+
+    private func report(_ failures: [FileFailure], in window: NSWindow?) {
+        guard let first = failures.first else { return }
+        if failures.count == 1 { return showAlert("操作没有完成。", first.message, in: window) }
+        let lines = failures.prefix(5).map { "\($0.url.lastPathComponent)：\($0.message)" }
+        showAlert("有 \(failures.count) 项没有完成。", lines.joined(separator: "\n"), in: window)
+    }
+
+    func showAlert(_ title: String, _ text: String, in window: NSWindow?) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "好")
+        present(alert, in: window) { _ in }
+    }
+
+    private func present(_ alert: NSAlert, in window: NSWindow?, then handler: @escaping (NSApplication.ModalResponse) -> Void) {
+        guard let window, window.isVisible, window.attachedSheet == nil else { return handler(alert.runModal()) }
+        // Let the sheet go away first, so follow-up work can move focus back into the window.
+        alert.beginSheetModal(for: window) { response in DispatchQueue.main.async { handler(response) } }
+    }
+}

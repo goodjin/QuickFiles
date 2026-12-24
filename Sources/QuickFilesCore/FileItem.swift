@@ -1,0 +1,138 @@
+import Foundation
+
+public struct FileItem: Equatable {
+    public let url: URL
+    public let name: String
+    /// True for folders the user can browse into. Packages such as `.app` count as files.
+    public let isFolder: Bool
+    public let isHidden: Bool
+    public let size: Int64?
+    public let modified: Date?
+    public let kind: String
+
+    static let resourceKeys: Set<URLResourceKey> = [
+        .isDirectoryKey, .isPackageKey, .isHiddenKey, .fileSizeKey,
+        .contentModificationDateKey, .localizedTypeDescriptionKey, .isSymbolicLinkKey,
+    ]
+
+    public init(url: URL) {
+        let values = try? url.resourceValues(forKeys: Self.resourceKeys)
+        self.url = url
+        name = url.lastPathComponent
+        if values?.isSymbolicLink == true {
+            isFolder = FileSystem.isBrowsableFolder(url.resolvingSymlinksInPath())
+        } else {
+            isFolder = values?.isDirectory == true && values?.isPackage != true
+        }
+        isHidden = values?.isHidden ?? name.hasPrefix(".")
+        size = values?.isDirectory == true ? nil : values?.fileSize.map(Int64.init)
+        modified = values?.contentModificationDate
+        kind = values?.localizedTypeDescription ?? ""
+    }
+}
+
+public enum SortKey: String {
+    case name, modified, size, kind
+}
+
+public struct SortOrder: Equatable {
+    public var key: SortKey
+    public var ascending: Bool
+
+    public init(key: SortKey = .name, ascending: Bool = true) {
+        self.key = key
+        self.ascending = ascending
+    }
+}
+
+public enum DirectoryLister {
+    public static func items(in folder: URL, showHidden: Bool) throws -> [FileItem] {
+        // Resolve links so that /tmp and other linked folders list their target's contents,
+        // then rebuild each URL on the path the user asked for.
+        try FileManager.default
+            .contentsOfDirectory(
+                at: folder.resolvingSymlinksInPath(),
+                includingPropertiesForKeys: Array(FileItem.resourceKeys)
+            )
+            .map { FileItem(url: folder.appendingPathComponent($0.lastPathComponent)) }
+            .filter { showHidden || !$0.isHidden }
+    }
+
+    /// Folders always come first; ties fall back to the name.
+    public static func sorted(_ items: [FileItem], by order: SortOrder) -> [FileItem] {
+        items.sorted { a, b in
+            if a.isFolder != b.isFolder { return a.isFolder }
+            let result = compare(a, b, key: order.key)
+            if result == .orderedSame {
+                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+            return (result == .orderedAscending) == order.ascending
+        }
+    }
+
+    private static func compare(_ a: FileItem, _ b: FileItem, key: SortKey) -> ComparisonResult {
+        switch key {
+        case .name: return a.name.localizedStandardCompare(b.name)
+        case .modified: return (a.modified ?? .distantPast).compare(b.modified ?? .distantPast)
+        case .size: return NSNumber(value: a.size ?? -1).compare(NSNumber(value: b.size ?? -1))
+        case .kind: return a.kind.localizedStandardCompare(b.kind)
+        }
+    }
+}
+
+public enum FileSystem {
+    /// Unlike `fileExists`, this also reports broken symbolic links.
+    public static func exists(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    public static func isDirectory(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    public static func isBrowsableFolder(_ url: URL) -> Bool {
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        return values?.isDirectory == true && values?.isPackage != true
+    }
+
+    public static func isSameItem(_ a: URL, _ b: URL) -> Bool {
+        var infoA = stat(), infoB = stat()
+        guard lstat(a.path, &infoA) == 0, lstat(b.path, &infoB) == 0 else { return false }
+        return infoA.st_dev == infoB.st_dev && infoA.st_ino == infoB.st_ino
+    }
+
+    public static func isSameVolume(_ a: URL, _ b: URL) -> Bool {
+        var infoA = stat(), infoB = stat()
+        guard lstat(a.path, &infoA) == 0, stat(b.path, &infoB) == 0 else { return false }
+        return infoA.st_dev == infoB.st_dev
+    }
+
+    /// Whether `url` is `ancestor` itself or lives anywhere below it.
+    public static func isDescendant(_ url: URL, of ancestor: URL) -> Bool {
+        // Only the parent is resolved, so a link to a folder is not mistaken for the folder.
+        let child = canonicalPath(url), parent = canonicalPath(ancestor)
+        if child == parent || isSameItem(url, ancestor) { return true }
+        var current = URL(fileURLWithPath: child)
+        while current.path != "/" {
+            current.deleteLastPathComponent()
+            if current.path == parent || isSameItem(current, ancestor) { return true }
+        }
+        return false
+    }
+
+    public static func nearestExistingFolder(_ url: URL) -> URL {
+        var current = url
+        while !isDirectory(current), current.path != "/" {
+            current = current.deletingLastPathComponent()
+        }
+        return current
+    }
+
+    private static func canonicalPath(_ url: URL) -> String {
+        guard url.path != "/" else { return "/" }
+        return url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).path
+    }
+}
