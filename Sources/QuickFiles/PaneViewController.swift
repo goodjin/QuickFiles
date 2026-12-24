@@ -44,6 +44,8 @@ final class PaneViewController: NSViewController {
     var folder: URL { tabs[activeTab].history.current }
     var canGoBack: Bool { tabs[activeTab].history.canGoBack }
     var canGoForward: Bool { tabs[activeTab].history.canGoForward }
+    /// Empty while another folder is loading, so that actions never hit files of the folder just left.
+    var selectedItems: [FileItem] { list.folder.path == folder.path ? list.selectedItems : [] }
     var tabCount: Int { tabs.count }
     var session: Session.Pane { Session.Pane(tabs: tabs.map(\.history.current.path), activeTab: activeTab) }
 
@@ -240,8 +242,9 @@ final class PaneViewController: NSViewController {
     }
 
     private func rememberSelection() {
+        // Leaving before a folder has loaded keeps the selection remembered for it.
         guard list.folder.path == folder.path, !list.isLoading else { return }
-        tabs[activeTab].selection = list.selectedItems.map(\.name)
+        tabs[activeTab].selection = selectedItems.map(\.name)
     }
 
     // MARK: Loading
@@ -352,7 +355,7 @@ final class PaneViewController: NSViewController {
             load.request.followUp()
         case .failure(let error):
             if !FileSystem.isDirectory(folder) {
-                tabs[activeTab].history.visit(FileSystem.nearestExistingFolder(folder))
+                tabs[activeTab].history.replaceCurrent(with: FileSystem.nearestExistingFolder(folder))
                 return folderChanged(selecting: [])
             }
             let home = FileManager.default.homeDirectoryForCurrentUser
