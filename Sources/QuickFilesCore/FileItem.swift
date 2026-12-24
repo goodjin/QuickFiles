@@ -169,6 +169,29 @@ public enum FileSystem {
         return values?.isDirectory == true && values?.isPackage != true
     }
 
+    /// A directory itself, not a link to one. Includes packages.
+    static func isRealDirectory(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+    }
+
+    struct Identity: Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
+    static func identity(_ url: URL) -> Identity? {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? Identity(device: info.st_dev, inode: info.st_ino) : nil
+    }
+
+    /// Like `isSameItem`, but a link to a folder counts as that folder.
+    static func isSameFolder(_ a: URL, _ b: URL) -> Bool {
+        var infoA = stat(), infoB = stat()
+        guard stat(a.path, &infoA) == 0, stat(b.path, &infoB) == 0 else { return false }
+        return infoA.st_dev == infoB.st_dev && infoA.st_ino == infoB.st_ino
+    }
+
     public static func isSameItem(_ a: URL, _ b: URL) -> Bool {
         var infoA = stat(), infoB = stat()
         guard lstat(a.path, &infoA) == 0, lstat(b.path, &infoB) == 0 else { return false }
@@ -192,6 +215,19 @@ public enum FileSystem {
             if current.path == parent || isSameItem(current, ancestor) { return true }
         }
         return false
+    }
+
+    /// Spells the path the way the disk does, so `/users/ME` and `/Users/me` count as one folder.
+    public static func withNamesOnDisk(_ url: URL) -> URL {
+        var result = URL(fileURLWithPath: "/")
+        for component in url.pathComponents.dropFirst() {
+            result.appendPathComponent(component)
+            // A mounted disk may be named differently from its folder, so only the case is taken over.
+            guard let name = (try? result.resourceValues(forKeys: [.nameKey]))?.name,
+                  name != component, name.caseInsensitiveCompare(component) == .orderedSame else { continue }
+            result = result.deletingLastPathComponent().appendingPathComponent(name)
+        }
+        return result
     }
 
     public static func nearestExistingFolder(_ url: URL) -> URL {

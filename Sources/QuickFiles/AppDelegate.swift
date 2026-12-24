@@ -41,10 +41,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard OperationRunner.shared.isBusy else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "文件操作还没有完成，确定要退出吗？"
-        alert.informativeText = "现在退出会中断操作，可能留下不完整的文件。"
+        alert.informativeText = "现在退出会取消还没有完成的部分，已经完成的会保留。"
         alert.addButton(withTitle: "继续操作")
         alert.addButton(withTitle: "退出")
-        return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        // Let the running operation remove its unfinished copy first.
+        OperationRunner.shared.cancel()
+        OperationRunner.shared.whenIdle { DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) } }
+        return .terminateLater
     }
 
     private var currentWindow: MainWindowController? {

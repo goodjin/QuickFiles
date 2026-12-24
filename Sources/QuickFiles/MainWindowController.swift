@@ -14,7 +14,7 @@ final class BrowserWindow: NSWindow {
         isEditingText ? textUndoManager?.redo() : controller?.redoFileOperation()
     }
 
-    var isEditingText: Bool { firstResponder is NSText }
+    var isEditingText: Bool { (firstResponder as? NSText)?.isEditable == true }
 
     private var textUndoManager: UndoManager? { firstResponder?.undoManager }
 
@@ -39,6 +39,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private let sidebar = SidebarViewController()
     private let split = NSSplitViewController()
     private let paneSplit = NSSplitViewController()
+    private let preview = PreviewViewController()
+    private lazy var previewItem = NSSplitViewItem(viewController: preview)
+    private var previewObservation: NSKeyValueObservation?
     private var panes: [PaneViewController] = []
     private(set) var activePane: PaneViewController!
     private var isClosing = false
@@ -69,6 +72,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         split.addSplitViewItem(sidebarItem)
         paneSplit.splitView.isVertical = true
         split.addSplitViewItem(NSSplitViewItem(viewController: paneSplit))
+        addPreview()
 
         if let share = session.split, share > 0, share < 1 { paneShare = share }
         session.panes.prefix(2).forEach { addPane($0) }
@@ -84,6 +88,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.toolbar = toolbar
         window.toolbarStyle = .unified
         window.initialFirstResponder = activePane.list.table
+        sizePreview()
         dividePanes()
         splitObserver = NotificationCenter.default.addObserver(
             forName: NSSplitView.didResizeSubviewsNotification, object: paneSplit.splitView, queue: .main
@@ -100,6 +105,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         isClosing = true
+        preview.close()
         if QLPreviewPanel.sharedPreviewPanelExists(), QLPreviewPanel.shared().isVisible { QLPreviewPanel.shared().orderOut(nil) }
         onClose(self)
     }
@@ -116,8 +122,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         pane.onSwitchPane = { [weak self] in self?.focusOtherPane(nil) }
         pane.onQuickLook = { [weak self] in self?.quickLook(nil) }
         pane.onSelectionChange = { [weak self, weak pane] in
-            guard let self, pane === self.activePane, self.isPreviewing else { return }
-            QLPreviewPanel.shared().reloadData()
+            guard let self, pane === self.activePane else { return }
+            self.updatePreview()
+            if self.isPreviewing { QLPreviewPanel.shared().reloadData() }
         }
         panes.append(pane)
         let item = NSSplitViewItem(viewController: pane)
@@ -129,6 +136,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         guard pane !== activePane else { return }
         activePane = pane
         paneStateChanged()
+        updatePreview()
     }
 
     private func paneStateChanged() {
@@ -174,6 +182,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         activePane = panes[0]
         paneSplit.removeSplitViewItem(item)
         paneStateChanged()
+        updatePreview()
         focusList()
     }
 
@@ -266,6 +275,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     func undoFileOperation() { OperationRunner.shared.undo(in: window, completion: showResult) }
     func redoFileOperation() { OperationRunner.shared.redo(in: window, completion: showResult) }
 
+    @objc func cancelFileOperation(_ sender: Any?) { OperationRunner.shared.cancel() }
+
     private func showResult(_ result: OperationResult) { panes.forEach { $0.reload(selecting: result.results) } }
 
     // MARK: Going places
@@ -324,6 +335,60 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         panes.forEach { $0.showHidden = show }
     }
 
+    // MARK: Preview pane
+
+    private func addPreview() {
+        previewItem.canCollapse = true
+        previewItem.minimumThickness = 240
+        // Resizing the window changes the file list, not the preview.
+        previewItem.holdingPriority = .defaultLow + 1
+        previewItem.isCollapsed = !UserDefaults.standard.bool(forKey: "showPreview")
+        split.addSplitViewItem(previewItem)
+        preview.onLeave = { [weak self] in self?.focusList() }
+        preview.onReveal = { [weak self] in self?.reveal($0) }
+        NotificationCenter.default.addObserver(self, selector: #selector(splitResized), name: NSSplitView.didResizeSubviewsNotification,
+                                               object: split.splitView)
+        // Dragging the divider can collapse the pane too.
+        previewObservation = previewItem.observe(\.isCollapsed, options: .initial) { [weak self] item, _ in
+            guard let self, !self.isClosing else { return }
+            self.preview.isActive = !item.isCollapsed
+            UserDefaults.standard.set(!item.isCollapsed, forKey: "showPreview")
+        }
+    }
+
+    @objc private func splitResized(_ notification: Notification) {
+        guard notification.userInfo?["NSSplitViewDividerIndex"] as? Int == 1, NSApp.currentEvent?.type == .leftMouseDragged,
+              !previewItem.isCollapsed else { return }
+        UserDefaults.standard.set(preview.view.frame.width, forKey: "previewWidth")
+    }
+
+    /// Restores the width the divider was last dragged to.
+    private func sizePreview() {
+        guard !previewItem.isCollapsed else { return }
+        split.view.layoutSubtreeIfNeeded()
+        let saved = UserDefaults.standard.double(forKey: "previewWidth")
+        let width = saved > 0 ? saved : min(max(split.view.bounds.width * 0.36, 320), 560)
+        split.splitView.setPosition(split.view.bounds.width - width, ofDividerAt: 1)
+    }
+
+    private func updatePreview() { preview.show(selection) }
+
+    @objc func togglePreview(_ sender: Any?) {
+        let hadFocus = (window?.firstResponder as? NSView)?.isDescendant(of: preview.view) == true
+        previewItem.isCollapsed.toggle()
+        sizePreview()
+        if hadFocus { focusList() }
+    }
+
+    @objc func togglePreviewSource(_ sender: Any?) {
+        if previewItem.isCollapsed {
+            previewItem.isCollapsed = false
+            sizePreview()
+        } else {
+            preview.setShowsSource(!preview.isShowingSource)
+        }
+    }
+
     // MARK: Validation
 
     private func isAvailable(_ action: Selector?) -> Bool {
@@ -341,12 +406,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             return selection.count == 1 && !isEditingText
         case #selector(paste(_:)), #selector(pasteMoving(_:)):
             return FileClipboard.hasFiles && !isEditingText
+        case #selector(cancelFileOperation(_:)):
+            return OperationRunner.shared.isBusy
         case #selector(goUp(_:)):
             return activePane.folder.path != "/" && !isEditingText
         case #selector(goBack(_:)):
             return activePane.canGoBack
         case #selector(goForward(_:)):
             return activePane.canGoForward
+        case #selector(togglePreviewSource(_:)):
+            return PreviewViewController.canSwitchMode(selection)
         case #selector(focusOtherPane(_:)):
             return otherPane != nil
         case #selector(nextTab(_:)), #selector(previousTab(_:)):
@@ -362,6 +431,10 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
         switch item.action {
         case #selector(toggleDualPane(_:)): item.state = panes.count > 1 ? .on : .off
         case #selector(toggleHiddenFiles(_:)): item.state = activePane.showHidden ? .on : .off
+        case #selector(togglePreview(_:)): item.state = previewItem.isCollapsed ? .off : .on
+        case #selector(togglePreviewSource(_:)):
+            // A hidden pane opens in the view used last.
+            item.title = preview.isShowingSource == previewItem.isCollapsed ? "预览源码" : "预览渲染效果"
         case #selector(toggleFavorite(_:)):
             item.title = AppDelegate.folders.isFavorite(activePane.folder) ? "取消收藏当前文件夹" : "收藏当前文件夹"
         default: break
@@ -380,6 +453,7 @@ extension MainWindowController: NSToolbarDelegate {
         ("newFolder", "folder.badge.plus", "新建文件夹（⇧⌘N）", #selector(newFolder(_:))),
         ("newTab", "plus.square.on.square", "新建标签页（⌘T）", #selector(newTab(_:))),
         ("dual", "rectangle.split.2x1", "双栏（⌘\\）", #selector(toggleDualPane(_:))),
+        ("preview", "sidebar.right", "预览（⇧⌘P）", #selector(togglePreview(_:))),
     ]
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {

@@ -38,6 +38,7 @@ final class FileListViewController: NSViewController {
     private var editingRow: Int?
     private var renameWasCancelled = false
     private var pendingItems: [FileItem]?
+    private var lastTyped: TimeInterval = 0
     private var fittedWidth: CGFloat = 0
     private var clipboardObserver: NSObjectProtocol?
 
@@ -265,6 +266,8 @@ final class FileListViewController: NSViewController {
     fileprivate func handleKey(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         guard modifiers.isEmpty else { return false }
+        // While a name is being typed, a space is part of it.
+        if event.keyCode == 49, isTypingName(at: event.timestamp) { return false }
         switch event.keyCode {
         case 125, 126:
             guard let row = resumeRow, table.selectedRow < 0, !items.isEmpty else { return false }
@@ -275,6 +278,7 @@ final class FileListViewController: NSViewController {
         case 48: onSwitchPane()
         case 49: onQuickLook()
         case 51: onUp()
+        case 53 where OperationRunner.shared.isBusy: OperationRunner.shared.cancel()
         default: return false
         }
         return true
@@ -369,6 +373,23 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, typeSelectStringFor column: NSTableColumn?, row: Int) -> String? {
         column?.identifier.rawValue == "name" && items.indices.contains(row) ? items[row].name : nil
     }
+
+    func tableView(_ tableView: NSTableView, shouldTypeSelectFor event: NSEvent, withCurrentSearch search: String?) -> Bool {
+        lastTyped = event.timestamp
+        return true
+    }
+
+    func tableView(_ tableView: NSTableView, nextTypeSelectMatchFromRow start: Int, toRow end: Int, for text: String) -> Int {
+        guard !items.isEmpty else { return -1 }
+        var row = start
+        repeat {
+            if items.indices.contains(row), Pinyin.hasPrefix(items[row].name, text) { return row }
+            row = (row + 1) % items.count
+        } while row != end
+        return -1
+    }
+
+    private func isTypingName(at time: TimeInterval) -> Bool { time - lastTyped < 0.8 }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
         guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key.flatMap(SortKey.init) else { return }
