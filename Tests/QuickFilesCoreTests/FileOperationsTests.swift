@@ -400,4 +400,52 @@ final class FileOperationsTests: FolderTestCase {
             XCTAssertEqual(FileNaming.newFileName(typed), name)
         }
     }
+
+    func testUndoKeepsNewFolderWhileAFileCannotGoBack() throws {
+        let items = [try file("a.txt", "a"), try file("b.txt", "b")]
+        let made = try operations.createFolder(named: "新", containing: items, in: root)
+        try file("a.txt", "other")
+
+        let undone = operations.revert(made.changes)
+        XCTAssertEqual(undone.failures.count, 1)
+        XCTAssertEqual(try names("新"), ["a.txt"])
+        XCTAssertEqual(text("a.txt"), "other")
+        XCTAssertEqual(text("b.txt"), "b")
+
+        // Once the name is free, undoing again finishes the job.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("a.txt"))
+        XCTAssertTrue(operations.revert(undone.blocked).failures.isEmpty)
+        XCTAssertEqual(text("a.txt"), "a")
+        XCTAssertFalse(FileSystem.exists(root.appendingPathComponent("新")))
+    }
+
+    func testRedoDoesNotFillAnotherFolderWithTheSameName() throws {
+        let made = try operations.createFolder(named: "新", containing: [try file("a.txt", "a")], in: root)
+        let undone = operations.revert(made.changes)
+        let other = try folder("新")
+
+        let redone = operations.revert(undone.changes)
+        XCTAssertEqual(redone.failures.count, 1)
+        XCTAssertTrue(redone.changes.isEmpty)
+        XCTAssertEqual(try names("新"), [])
+        XCTAssertEqual(text("a.txt"), "a")
+
+        try FileManager.default.removeItem(at: other)
+        XCTAssertTrue(operations.revert(redone.blocked).failures.isEmpty)
+        XCTAssertEqual(try names("新"), ["a.txt"])
+    }
+
+    func testRedoWithoutTheTrashedFolderLeavesFilesAlone() throws {
+        let made = try operations.createFolder(named: "新", containing: [try file("a.txt", "a")], in: root)
+        let undone = operations.revert(made.changes)
+        try FileCopier.remove(trashFolder)
+        try folder(".trash")
+        try folder("新")
+
+        let redone = operations.revert(undone.changes)
+        XCTAssertEqual(redone.failures.count, 1)
+        XCTAssertTrue(redone.blocked.isEmpty)
+        XCTAssertEqual(try names("新"), [])
+        XCTAssertEqual(text("a.txt"), "a")
+    }
 }
