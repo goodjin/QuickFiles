@@ -64,7 +64,10 @@ public struct FilePreview {
     private static func rendered(_ url: URL, _ size: Int, _ format: PreviewFormat) throws -> FilePreview {
         switch format {
         case .html, .markdown, .svg:
-            return size <= maxPageSize ? FilePreview(.web(format)) : try source(url, size, notice: "文件太大，只能查看源码")
+            guard size <= maxPageSize else { return try source(url, size, notice: "文件太大，只能查看源码") }
+            // The web view would keep the previous page if it could not read this one.
+            _ = try read(url, upTo: 1)
+            return FilePreview(.web(format))
         case .csv:
             let isTruncated = size > maxTableSize
             let text = TextDecoder.decode(try read(url, upTo: maxTableSize), isTruncated: isTruncated)

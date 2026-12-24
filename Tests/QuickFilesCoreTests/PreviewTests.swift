@@ -38,7 +38,9 @@ final class PreviewTests: FolderTestCase {
     func testUnreadableEmptyAndSpecialFilesShowAMessage() throws {
         let pipe = root.appendingPathComponent("pipe.txt")
         XCTAssertEqual(mkfifo(pipe.path, 0o600), 0)
-        for url in [pipe, try file("empty.csv", ""), root.appendingPathComponent("missing")] {
+        let locked = try file("locked.html", "x")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        for url in [pipe, locked, try file("empty.csv", ""), root.appendingPathComponent("missing")] {
             guard case .message = FilePreview.load(url, showsSource: false).content else { return XCTFail(url.path) }
         }
     }
