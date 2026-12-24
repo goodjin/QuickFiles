@@ -7,24 +7,26 @@ final class BrowserWindow: NSWindow {
 
     // While text is being edited these undo typing, otherwise the last file operation.
     @objc func undo(_ sender: Any?) {
-        isEditingText ? undoManager?.undo() : controller?.undoFileOperation()
+        isEditingText ? textUndoManager?.undo() : controller?.undoFileOperation()
     }
 
     @objc func redo(_ sender: Any?) {
-        isEditingText ? undoManager?.redo() : controller?.redoFileOperation()
+        isEditingText ? textUndoManager?.redo() : controller?.redoFileOperation()
     }
 
     var isEditingText: Bool { firstResponder is NSText }
+
+    private var textUndoManager: UndoManager? { firstResponder?.undoManager }
 
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let runner = OperationRunner.shared
         switch item.action {
         case #selector(undo(_:)):
             item.title = isEditingText ? "撤销" : "撤销" + (runner.undoTitle ?? "")
-            return isEditingText ? undoManager?.canUndo == true : runner.undoTitle != nil
+            return isEditingText ? textUndoManager?.canUndo == true : runner.undoTitle != nil
         case #selector(redo(_:)):
             item.title = isEditingText ? "重做" : "重做" + (runner.redoTitle ?? "")
-            return isEditingText ? undoManager?.canRedo == true : runner.redoTitle != nil
+            return isEditingText ? textUndoManager?.canRedo == true : runner.redoTitle != nil
         default:
             return super.validateMenuItem(item)
         }
