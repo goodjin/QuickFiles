@@ -294,7 +294,8 @@ extension FileListViewController: NSTextFieldDelegate {
         guard let row = editingRow, let field = notification.object as? NSTextField else { return }
         editingRow = nil
         let item = items[row]
-        let name = field.stringValue
+        let typed = field.stringValue
+        let name = typed == item.name ? typed : FileNaming.singleLine(typed)
         field.stringValue = item.name
         let newItems = pendingItems
         pendingItems = nil

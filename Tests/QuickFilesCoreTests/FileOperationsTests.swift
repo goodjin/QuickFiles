@@ -126,13 +126,13 @@ final class FileOperationsTests: FolderTestCase {
         try file("a/f.txt", "in the way")
 
         var entry = history.takeUndo()!
-        history.finishedUndo(entry.title, operations.revert(entry.changes))
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(history.undoTitle, "删除")
         XCTAssertNil(history.redoTitle)
 
         try FileManager.default.removeItem(at: url)
         entry = history.takeUndo()!
-        history.finishedUndo(entry.title, operations.revert(entry.changes))
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(text("a/f.txt"), "old")
         XCTAssertNil(history.undoTitle)
     }
@@ -190,5 +190,184 @@ final class FileOperationsTests: FolderTestCase {
         let b = try folder("b")
         XCTAssertTrue(transfer([link], into: b, kind: .move, policy: .replace).failures.isEmpty)
         XCTAssertEqual(try names("b"), ["link"])
+    }
+
+    func testNameLengthCountsCharactersLikeTheDiskDoes() throws {
+        let url = try file("a/f.txt")
+        let longest = String(repeating: "文", count: 255)
+        XCTAssertNoThrow(try operations.rename(url, to: longest))
+        XCTAssertEqual(try names("a"), [longest])
+        XCTAssertThrowsError(try FileNaming.validate(longest + "文"))
+    }
+
+    func testPastedLineBreaksBecomeSpaces() {
+        XCTAssertEqual(FileNaming.singleLine("第一行\r\n  第二行\n"), "第一行 第二行")
+        XCTAssertEqual(FileNaming.singleLine(" a  b "), " a  b ")
+        XCTAssertEqual(FileNaming.singleLine("\n"), "")
+    }
+
+    func testPartlyBlockedUndoKeepsOnlyTheBlockedPart() throws {
+        let one = try file("a/1.txt", "one"), two = try file("a/2.txt", "two")
+        var history = UndoHistory()
+        history.record("删除 2 项", operations.moveToTrash([one, two]).changes)
+        let blocker = try file("a/1.txt", "blocker")
+
+        var entry = try XCTUnwrap(history.takeUndo())
+        history.finishedUndo(entry, operations.revert(entry.changes))
+        XCTAssertEqual(text("a/1.txt"), "blocker")
+        XCTAssertEqual(text("a/2.txt"), "two")
+
+        try FileManager.default.removeItem(at: blocker)
+        entry = try XCTUnwrap(history.takeUndo())
+        history.finishedUndo(entry, operations.revert(entry.changes))
+        XCTAssertEqual(text("a/1.txt"), "one")
+        XCTAssertNil(history.undoTitle)
+
+        while let entry = history.takeRedo() { history.finishedRedo(entry, operations.revert(entry.changes)) }
+        XCTAssertEqual(try names("a"), [])
+    }
+
+    func testUndoBlockedByPermissionsCanBeRetried() throws {
+        let trashed = try file("a/f.txt", "kept"), a = trashed.deletingLastPathComponent()
+        let renamed = try operations.rename(file("b/old.txt"), to: "new.txt")
+        var history = UndoHistory()
+        history.record("重命名", renamed.changes)
+        history.record("删除", operations.moveToTrash([trashed]).changes)
+        func undo() throws -> OperationResult {
+            let entry = try XCTUnwrap(history.takeUndo())
+            let result = operations.revert(entry.changes)
+            history.finishedUndo(entry, result)
+            return result
+        }
+        func set(_ key: FileAttributeKey, _ value: Any, _ url: URL) throws {
+            try FileManager.default.setAttributes([key: value], ofItemAtPath: url.path)
+        }
+        defer {
+            try? set(.posixPermissions, 0o755, a)
+            try? set(.immutable, false, renamed.results[0])
+        }
+
+        try set(.posixPermissions, 0o555, a)
+        XCTAssertEqual(try undo().failures.first?.message, FileOperationError.folderNotWritable("a").errorDescription)
+        XCTAssertEqual(history.undoTitle, "删除")
+        try set(.posixPermissions, 0o755, a)
+        XCTAssertTrue(try undo().failures.isEmpty)
+        XCTAssertEqual(text("a/f.txt"), "kept")
+
+        try set(.immutable, true, renamed.results[0])
+        XCTAssertEqual(try undo().failures.first?.message, FileOperationError.locked("new.txt").errorDescription)
+        XCTAssertEqual(history.undoTitle, "重命名")
+        try set(.immutable, false, renamed.results[0])
+        XCTAssertTrue(try undo().failures.isEmpty)
+        XCTAssertEqual(try names("b"), ["old.txt"])
+    }
+
+    func testUndoInsideInaccessibleFolderCanBeRetried() throws {
+        let a = try folder("a")
+        let created = try operations.createFile(named: "new.txt", in: a)
+        let renamed = try operations.rename(file("a/old.txt"), to: "renamed.txt")
+        let trashed = operations.moveToTrash([try file("a/f.txt", "kept")])
+        let changes = created.changes + renamed.changes + trashed.changes
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: a.path) }
+
+        for mode in [0o000, 0o666] {
+            try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: a.path)
+            let result = operations.revert(changes)
+            XCTAssertEqual(result.failures.map(\.message),
+                           Array(repeating: FileOperationError.folderNotWritable("a").errorDescription, count: 3))
+            XCTAssertEqual(result.blocked, changes)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: a.path)
+        XCTAssertTrue(operations.revert(changes).failures.isEmpty)
+        XCTAssertEqual(try names("a"), ["f.txt", "old.txt"])
+    }
+
+    func testVanishedFolderDoesNotBlockOlderUndo() throws {
+        let renamed = try operations.rename(file("b/old.txt"), to: "new.txt")
+        let trashed = try file("a/f.txt")
+        var history = UndoHistory()
+        history.record("重命名", renamed.changes)
+        history.record("删除", operations.moveToTrash([trashed]).changes)
+        try FileManager.default.removeItem(at: trashed.deletingLastPathComponent())
+
+        let entry = try XCTUnwrap(history.takeUndo())
+        let result = operations.revert(entry.changes)
+        history.finishedUndo(entry, result)
+        XCTAssertEqual(result.failures.first?.message, FileOperationError.folderMissing("a").errorDescription)
+        XCTAssertEqual(history.undoTitle, "重命名")
+    }
+
+    func testUndoOnDisconnectedDiskCanBeRetried() throws {
+        let here = try file("a/f.txt"), disk = "QuickFiles-\(UUID().uuidString)"
+        let there = URL(fileURLWithPath: "/Volumes/\(disk)/folder/f.txt")
+        let changes: [FileChange] = [.moved(from: there, to: here), .moved(from: here, to: there), .created(there)]
+        let result = operations.revert(changes)
+        XCTAssertEqual(result.failures.map(\.message),
+                       Array(repeating: FileOperationError.diskMissing(disk).errorDescription, count: 3))
+        XCTAssertEqual(result.blocked, changes)
+        XCTAssertEqual(try names("a"), ["f.txt"])
+    }
+
+    func testDeletedItemDoesNotWaitForDisk() {
+        let gone = root.appendingPathComponent("gone.txt")
+        let there = URL(fileURLWithPath: "/Volumes/QuickFiles-\(UUID().uuidString)/gone.txt")
+        let result = operations.revert([.moved(from: there, to: gone)])
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertEqual(result.blocked, [])
+    }
+
+    func testUndoLeavesAnotherDiskWithTheSameNameAlone() throws {
+        // The startup disk is also listed in /Volumes, which makes it usable as an "external" one.
+        let disk = try XCTUnwrap(FileManager.default.contentsOfDirectory(atPath: "/Volumes").first {
+            URL(fileURLWithPath: "/Volumes/\($0)").resolvingSymlinksInPath().path == "/"
+        })
+        let made = try file("a/f.txt")
+        let onDisk = URL(fileURLWithPath: "/Volumes/\(disk)\(made.path)")
+        var history = UndoHistory()
+        history.record("新建", [.created(onDisk)])
+        let entry = try XCTUnwrap(history.takeUndo())
+        XCTAssertNotNil(entry.disks[disk])
+
+        let result = operations.revert(entry.changes, disks: [disk: "another disk"])
+        XCTAssertEqual(result.blocked, entry.changes)
+        XCTAssertEqual(try names("a"), ["f.txt"])
+
+        history.finishedUndo(entry, result)
+        let retry = try XCTUnwrap(history.takeUndo())
+        XCTAssertEqual(retry.disks, entry.disks)
+        XCTAssertTrue(operations.revert(retry.changes, disks: retry.disks).failures.isEmpty)
+        XCTAssertEqual(try names("a"), [])
+    }
+
+    func testUndoOfVanishedItemIsNotKept() throws {
+        let created = try operations.createFile(named: "f.txt", in: folder("a"))
+        try FileManager.default.removeItem(at: created.results[0])
+        let result = operations.revert(created.changes)
+        XCTAssertEqual(result.failures.count, 1)
+        XCTAssertTrue(result.blocked.isEmpty)
+    }
+
+    func testPermissionErrorsNameTheObstacle() throws {
+        let inside = try file("a/f.txt"), a = inside.deletingLastPathComponent()
+        let locked = try file("b/l.txt")
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: a.path)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: a.path)
+            try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: locked.path)
+        }
+        let folderMessage = FileOperationError.folderNotWritable("a").errorDescription
+        let lockedMessage = FileOperationError.locked("l.txt").errorDescription
+        func message(_ body: () throws -> OperationResult) -> String? {
+            do { return try body().failures.first?.message } catch { return error.localizedDescription }
+        }
+        XCTAssertEqual(message { try operations.createFile(named: "n.txt", in: a) }, folderMessage)
+        XCTAssertEqual(message { try operations.createFolder(named: "n", in: a) }, folderMessage)
+        XCTAssertEqual(message { try operations.rename(inside, to: "g.txt") }, folderMessage)
+        XCTAssertEqual(message { try operations.rename(inside, to: "F.txt") }, folderMessage)
+        XCTAssertEqual(message { operations.moveToTrash([inside]) }, folderMessage)
+        XCTAssertEqual(message { try operations.rename(locked, to: "g.txt") }, lockedMessage)
+        XCTAssertEqual(message { operations.moveToTrash([locked]) }, lockedMessage)
+        XCTAssertEqual(try names("a"), ["f.txt"])
     }
 }

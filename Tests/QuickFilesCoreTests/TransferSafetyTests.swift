@@ -282,13 +282,15 @@ final class TransferSafetyTests: FolderTestCase {
         try file("a/f.txt", "other")
         var history = UndoHistory()
         history.record("移动", moved.changes)
-        history.finishedUndo("移动", operations.revert(try XCTUnwrap(history.takeUndo()).changes))
+        var entry = try XCTUnwrap(history.takeUndo())
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(text("a/f.txt"), "other")
         XCTAssertEqual(history.undoTitle, "移动")
         XCTAssertNil(history.redoTitle)
 
         try FileManager.default.removeItem(at: one)
-        history.finishedUndo("移动", operations.revert(try XCTUnwrap(history.takeUndo()).changes))
+        entry = try XCTUnwrap(history.takeUndo())
+        history.finishedUndo(entry, operations.revert(entry.changes))
         XCTAssertEqual(text("a/f.txt"), "1")
         XCTAssertNil(history.undoTitle)
     }

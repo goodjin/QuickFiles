@@ -5,6 +5,14 @@ public enum FileChange: Equatable {
     case created(URL)
     case moved(from: URL, to: URL)
     case trashed(original: URL, inTrash: URL)
+
+    var urls: [URL] {
+        switch self {
+        case .created(let url): return [url]
+        case .moved(let from, let to): return [from, to]
+        case .trashed(let original, let inTrash): return [original, inTrash]
+        }
+    }
 }
 
 public enum ConflictPolicy {
@@ -37,9 +45,10 @@ public struct OperationResult {
 }
 
 public enum FileOperationError: LocalizedError {
-    case intoItself, wouldDestroySource, alreadyExists(String), missing, cancelled
+    case intoItself, wouldDestroySource, alreadyExists(String), missing, folderMissing(String), diskMissing(String), cancelled
     case changedWhileCopying, incompleteCopy, specialFile(String), noTrash, originalNotDeleted
     case originalNotDeletable, system(Int32, String)
+    case locked(String), folderNotWritable(String), notPermitted(String)
 
     public var errorDescription: String? {
         switch self {
@@ -47,7 +56,12 @@ public enum FileOperationError: LocalizedError {
         case .wouldDestroySource: return "要替换的文件夹里包含正在操作的项目。"
         case .alreadyExists(let name): return "“\(name)”已存在。"
         case .missing: return "项目已不存在。"
+        case .folderMissing(let name): return "文件夹“\(name)”已不存在。"
+        case .diskMissing(let name): return "原来的磁盘“\(name)”没有连接。"
         case .cancelled: return "已取消。"
+        case .locked(let name): return "“\(name)”已锁定。请先在访达的“显示简介”里取消锁定。"
+        case .folderNotWritable(let name): return "你没有权限更改文件夹“\(name)”里的内容。"
+        case .notPermitted(let name): return "你没有权限更改“\(name)”。"
         case .changedWhileCopying: return "移动期间内容被改动了，原项目留在原处，请再试一次。"
         case .incompleteCopy: return "目标磁盘上的内容不完整，原项目留在原处。"
         case .specialFile(let name): return "“\(name)”是系统专用的特殊文件，无法拷贝。"
@@ -111,7 +125,7 @@ public final class FileOperations {
     }
 
     init(trash: @escaping (URL) throws -> URL, flush: @escaping (URL) throws -> Void = FileCopier.flush) {
-        self.trash = trash
+        self.trash = { url in try explainingPermissions(of: [url]) { try trash(url) } }
         self.flush = flush
     }
 
@@ -119,13 +133,17 @@ public final class FileOperations {
 
     public func createFolder(named name: String, in folder: URL) throws -> OperationResult {
         let url = FileNaming.available(name, in: folder, isFolder: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        try explainingPermissions(of: [url]) {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        }
         return .single(.created(url), result: url)
     }
 
     public func createFile(named name: String, in folder: URL) throws -> OperationResult {
         let url = FileNaming.available(name, in: folder, isFolder: false)
-        try Data().write(to: url, options: .withoutOverwriting)
+        try explainingPermissions(of: [url]) {
+            try Data().write(to: url, options: .withoutOverwriting)
+        }
         return .single(.created(url), result: url)
     }
 
@@ -321,8 +339,10 @@ public final class FileOperations {
     // MARK: Undo
 
     /// Reverses `changes`. The returned changes can themselves be reverted, which is how redo works.
+    /// `disks` identifies the external disks they were made on, by name.
     public func revert(
         _ changes: [FileChange],
+        disks: [String: String] = [:],
         cancellation: CancellationFlag = CancellationFlag(),
         progress: @escaping Progress = { _, _, _, _ in }
     ) -> OperationResult {
@@ -335,14 +355,15 @@ public final class FileOperations {
                 if cancellation.isCancelled { throw FileOperationError.cancelled }
                 switch change {
                 case .created(let url):
-                    guard FileSystem.exists(url) else { throw FileOperationError.missing }
+                    try requireDisk(of: url, disks)
+                    if FileSystem.isMissing(url) { throw FileOperationError.missing }
                     result.changes.append(.trashed(original: url, inTrash: try trash(url)))
                 case .moved(let from, let to):
-                    try move(to, to: from, copier: copier, changes: &result.changes)
+                    try move(to, to: from, disks: disks, copier: copier, changes: &result.changes)
                     result.results.append(from)
                 case .trashed(let original, let inTrash):
                     var moves: [FileChange] = []
-                    try move(inTrash, to: original, copier: copier, changes: &moves)
+                    try move(inTrash, to: original, disks: disks, copier: copier, changes: &moves)
                     result.changes.append(.created(original))
                     result.results.append(original)
                 }
@@ -352,28 +373,54 @@ public final class FileOperations {
                 result.failures.append(FileFailure(
                     url: change.primaryURL, message: FileOperationError.originalNotDeleted.localizedDescription))
             } catch {
-                // What no longer exists can never be undone; anything else is worth another try later.
-                if case FileOperationError.missing = error {} else { result.blocked.insert(change, at: 0) }
+                switch error {
+                // Trying again cannot help, and would keep older changes from being undone.
+                case FileOperationError.missing, FileOperationError.folderMissing: break
+                default: result.blocked.insert(change, at: 0)
+                }
                 result.failures.append(FileFailure(url: change.primaryURL, message: error.localizedDescription))
             }
         }
         return result
     }
 
+    /// Another disk with the same name does not count.
+    private func requireDisk(of url: URL, _ disks: [String: String]) throws {
+        guard let name = FileSystem.diskName(of: url) else { return }
+        if FileSystem.isMissing(URL(fileURLWithPath: "/Volumes/\(name)"))
+            || disks[name] != nil && disks[name] != FileSystem.diskIdentifier(name) {
+            throw FileOperationError.diskMissing(name)
+        }
+    }
+
     /// Moves to an exact place, also across disks.
-    private func move(_ source: URL, to target: URL, copier: FileCopier, changes: inout [FileChange]) throws {
-        guard FileSystem.exists(source) else { throw FileOperationError.missing }
+    private func move(
+        _ source: URL, to target: URL, disks: [String: String], copier: FileCopier, changes: inout [FileChange]
+    ) throws {
+        try requireDisk(of: source, disks)
+        // Comes before the other disk: without the item, reconnecting that disk would not help.
+        if FileSystem.isMissing(source) { throw FileOperationError.missing }
+        try requireDisk(of: target, disks)
+        let folder = target.deletingLastPathComponent()
+        if FileSystem.isMissing(folder) { throw FileOperationError.folderMissing(folder.lastPathComponent) }
         guard !FileSystem.exists(target) || FileSystem.isSameItem(source, target) else {
             throw FileOperationError.alreadyExists(target.lastPathComponent)
         }
-        guard FileSystem.isDirectory(target.deletingLastPathComponent()) else {
-            throw FileOperationError.system(ENOENT, target.lastPathComponent)
+        try explainingPermissions(of: [source, target]) {
+            guard FileSystem.exists(source), FileSystem.exists(folder) else {
+                throw FileOperationError.system(EACCES, source.lastPathComponent)
+            }
         }
+        guard FileSystem.isDirectory(folder) else { throw FileOperationError.system(ENOTDIR, target.lastPathComponent) }
         try place(source, at: target, kind: .move, replaces: false, copier: copier, changes: &changes)
     }
 
     private func renameWithoutOverwriting(_ source: URL, to target: URL) throws {
-        guard FileSystem.exists(source) else { throw FileOperationError.missing }
+        if FileSystem.isMissing(source) { throw FileOperationError.missing }
+        try explainingPermissions(of: [source, target]) { try Self.renameExclusively(source, to: target) }
+    }
+
+    private static func renameExclusively(_ source: URL, to target: URL) throws {
         if FileSystem.exists(target) {
             // "a" → "A" on a case-insensitive disk refers to one and the same file.
             guard FileSystem.isSameItem(source, target),
@@ -388,7 +435,7 @@ public final class FileOperations {
         switch errno {
         case EEXIST: throw FileOperationError.alreadyExists(target.lastPathComponent)
         case ENOTSUP, EINVAL: // Some network and foreign disk formats lack the exclusive variant.
-            try Self.reserveAndRename(source, to: target)
+            try reserveAndRename(source, to: target)
         default: throw FileOperationError.system(errno, source.lastPathComponent)
         }
     }
@@ -439,5 +486,29 @@ extension OperationResult {
         result.changes = [change]
         result.results = [url]
         return result
+    }
+}
+
+/// Replaces the system's vague permission errors with what is actually in the way.
+private func explainingPermissions<T>(of urls: [URL], _ body: () throws -> T) throws -> T {
+    do {
+        return try body()
+    } catch {
+        var isPermission = false
+        if case FileOperationError.system(EACCES, _) = error { isPermission = true }
+        if case FileOperationError.system(EPERM, _) = error { isPermission = true }
+        let error = error as NSError
+        isPermission = isPermission || error.domain == NSCocoaErrorDomain
+            && [NSFileWriteNoPermissionError, NSFileReadNoPermissionError].contains(error.code)
+            || error.domain == NSPOSIXErrorDomain && [Int(EPERM), Int(EACCES)].contains(error.code)
+        guard isPermission else { throw error }
+        for url in urls {
+            let folder = url.deletingLastPathComponent()
+            for item in [url, folder] where FileSystem.isLocked(item) {
+                throw FileOperationError.locked(item.lastPathComponent)
+            }
+            if access(folder.path, W_OK | X_OK) != 0 { throw FileOperationError.folderNotWritable(folder.lastPathComponent) }
+        }
+        throw FileOperationError.notPermitted(urls[0].lastPathComponent)
     }
 }
