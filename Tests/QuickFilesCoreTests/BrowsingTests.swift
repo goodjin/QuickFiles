@@ -98,7 +98,9 @@ final class BrowsingTests: FolderTestCase {
         XCTAssertNil(history.undoTitle)
         history.record("新建", [change])
         let entry = history.takeUndo()!
-        history.finishedUndo(entry.title, [change])
+        var result = OperationResult()
+        result.changes = [change]
+        history.finishedUndo(entry.title, result)
         XCTAssertEqual(history.redoTitle, "新建")
         history.record("移动", [change])
         XCTAssertNil(history.redoTitle)

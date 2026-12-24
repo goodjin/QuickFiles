@@ -50,9 +50,11 @@ final class OperationRunner {
         guard !sources.isEmpty else { return }
         let verb = kind == .copy ? "拷贝" : "移动"
         let title = sources.count == 1 ? "\(verb)“\(sources[0].lastPathComponent)”" : "\(verb) \(sources.count) 项"
-        askAboutConflicts(operations.conflicts(sources, into: folder, kind: kind), in: window) { [self] policy in
+        let conflicts = operations.conflicts(sources, into: folder, kind: kind)
+        askAboutConflicts(conflicts, in: window) { [self] policy in
             run("正在\(verb)…", window, work: { [self] operations, cancellation, _ in
-                operations.transfer(sources, into: folder, kind: kind, policy: policy, cancellation: cancellation) {
+                operations.transfer(sources, into: folder, kind: kind, policy: policy, confirmed: conflicts,
+                                    cancellation: cancellation) {
                     done, total, name in
                     let text = total == 1 ? "正在\(verb)：\(name)" : "正在\(verb) \(done + 1)/\(total)：\(name)"
                     DispatchQueue.main.async { self.update(text) }
@@ -68,7 +70,7 @@ final class OperationRunner {
         guard !isBusy, let entry = history.takeUndo() else { return NSSound.beep() }
         run("正在撤销\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
             completion: { [self] result in
-                history.finishedUndo(entry.title, result.changes)
+                history.finishedUndo(entry.title, result)
                 completion(result)
             })
     }
@@ -77,7 +79,7 @@ final class OperationRunner {
         guard !isBusy, let entry = history.takeRedo() else { return NSSound.beep() }
         run("正在重做\(entry.title)…", window, work: { operations, _, _ in operations.revert(entry.changes) },
             completion: { [self] result in
-                history.finishedRedo(entry.title, result.changes)
+                history.finishedRedo(entry.title, result)
                 completion(result)
             })
     }
