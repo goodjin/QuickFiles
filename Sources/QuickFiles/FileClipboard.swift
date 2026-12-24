@@ -26,6 +26,9 @@ enum FileClipboard {
     /// The marker vanishes as soon as anything else is copied, so it always describes the current files.
     static var isCut: Bool { pasteboard.types?.contains(cutMarker) == true }
 
+    /// Changes whenever any app puts something new on the clipboard.
+    static var changeCount: Int { pasteboard.changeCount }
+
     static func clear() {
         pasteboard.clearContents()
         NotificationCenter.default.post(name: didChange, object: nil)

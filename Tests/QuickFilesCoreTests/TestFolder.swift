@@ -19,7 +19,7 @@ class FolderTestCase: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        try FileManager.default.removeItem(at: root)
+        try FileCopier.remove(root)
     }
 
     @discardableResult

@@ -135,7 +135,7 @@ final class FileOperationsTests: FolderTestCase {
         for index in 0..<20 { try file("a/\(index)") }
         let b = try folder("b")
         let flag = CancellationFlag()
-        let result = operations.transfer([source], into: b, kind: .copy, policy: .replace, cancellation: flag) { _, _, _ in
+        let result = operations.transfer([source], into: b, kind: .copy, policy: .replace, cancellation: flag) { _, _, _, _ in
             flag.cancel()
         }
         XCTAssertTrue(result.changes.isEmpty)

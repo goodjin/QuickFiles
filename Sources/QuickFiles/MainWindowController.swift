@@ -205,9 +205,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc func pasteMoving(_ sender: Any?) { paste(moving: true) }
 
     private func paste(moving: Bool) {
-        transfer(FileClipboard.urls, to: activePane, moving ? .move : .copy) { result in
-            // The moved files are gone from where the clipboard points.
-            if moving, !result.changes.isEmpty { FileClipboard.clear() }
+        let urls = FileClipboard.urls, wasCut = FileClipboard.isCut, changeCount = FileClipboard.changeCount
+        transfer(urls, to: activePane, moving ? .move : .copy) { result in
+            // Something may have been copied while a long move was running; leave that alone.
+            guard moving, !result.changes.isEmpty, FileClipboard.changeCount == changeCount else { return }
+            // The moved files are gone from where the clipboard points. The rest can be pasted again.
+            let remaining = urls.filter(FileSystem.exists)
+            remaining.isEmpty ? FileClipboard.clear() : FileClipboard.write(remaining, cut: wasCut)
         }
     }
 
