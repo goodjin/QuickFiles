@@ -249,7 +249,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             }
             guard !moved.isEmpty, FileClipboard.changeCount == changeCount else { return }
             // Moved files are gone from where the clipboard points; skipped ones can still be pasted elsewhere.
-            let remaining = sources.filter { !moved.contains($0) }
+            // Paths in `results` now hold what was just moved there, even if a clipboard file used to be there.
+            let handled = Set((moved + result.results).map(\.path))
+            let remaining = sources.filter { !handled.contains($0.path) }
             remaining.isEmpty ? FileClipboard.clear() : FileClipboard.write(remaining, cut: isCut)
         }
     }
