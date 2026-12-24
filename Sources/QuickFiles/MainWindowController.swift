@@ -154,7 +154,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusList()
     }
 
-    private var selection: [FileItem] { activePane.list.selectedItems }
+    private var selection: [FileItem] { activePane.selectedItems }
     private var isEditingText: Bool { (window as? BrowserWindow)?.isEditingText == true }
 
     // MARK: File actions
