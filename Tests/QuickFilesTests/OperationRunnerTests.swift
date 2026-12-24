@@ -31,4 +31,16 @@ final class OperationRunnerTests: XCTestCase {
     func testActionsContinueWhenTheAnswerIsNo() {
         XCTAssertEqual(order(answering: false), ["新建"])
     }
+
+    func testCancellingDropsWaitingActions() {
+        var finished: [String] = []
+        let idle = expectation(description: "idle")
+        perform("撤销") { finished.append("撤销") }
+        perform("删除") { finished.append("删除") }
+        runner.cancel()
+        runner.whenIdle { idle.fulfill() }
+        wait(for: [idle], timeout: 5)
+        XCTAssertEqual(finished, ["撤销"])
+        XCTAssertFalse(runner.isBusy)
+    }
 }

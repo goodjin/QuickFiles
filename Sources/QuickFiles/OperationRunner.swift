@@ -124,10 +124,10 @@ final class OperationRunner {
                 isBusy = false
                 update(nil)
                 completion(result)
-                // The next action may have relied on this one, so a failure drops it.
+                // The next action may have relied on this one, so failing or cancelling drops it.
                 let next = waiting
                 waiting = []
-                if result.failures.isEmpty { next.forEach { $0() } }
+                if result.failures.isEmpty, !flag.isCancelled { next.forEach { $0() } }
                 report(result.failures, in: window)
                 if isBusy { return }
                 let handlers = idleHandlers
