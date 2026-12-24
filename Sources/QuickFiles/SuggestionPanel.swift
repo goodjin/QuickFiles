@@ -121,23 +121,25 @@ final class IconCellView: NSTableCellView {
         let icon = NSImageView(), label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingMiddle
         label.cell?.truncatesLastVisibleLine = true
-        label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        for view in [icon, label] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(view)
-        }
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        addSubview(icon)
+        addSubview(label)
         imageView = icon
         textField = label
     }
 
+    // Placed by hand: solving constraints for every row makes fast scrolling stutter.
+    override func layout() {
+        super.layout()
+        imageView?.frame = NSRect(x: 2, y: ((bounds.height - 16) / 2).rounded(), width: 16, height: 16)
+        textField?.placeCentered(in: bounds, left: 24, right: 2)
+    }
+
     required init?(coder: NSCoder) { fatalError() }
+}
+
+extension NSTextField {
+    func placeCentered(in bounds: NSRect, left: CGFloat, right: CGFloat) {
+        let height = intrinsicContentSize.height
+        frame = NSRect(x: left, y: ((bounds.height - height) / 2).rounded(), width: max(bounds.width - left - right, 0), height: height)
+    }
 }

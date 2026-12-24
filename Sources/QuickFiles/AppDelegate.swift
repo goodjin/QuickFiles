@@ -19,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.mainMenu = MainMenu.build()
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) { FileIcons.reset() }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if windows.isEmpty { openWindow(session: Session.load()) }
         NSApp.activate(ignoringOtherApps: true)

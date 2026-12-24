@@ -21,7 +21,10 @@ final class FileListViewController: NSViewController {
     private let settingsButton = NSButton(title: "打开隐私设置…", target: nil, action: nil)
 
     private(set) var folder = FileManager.default.homeDirectoryForCurrentUser
-    private(set) var items: [FileItem] = []
+    private(set) var items: [FileItem] = [] {
+        // Freeing a very large list takes long enough to drop frames.
+        didSet { DispatchQueue.global(qos: .utility).async { [oldValue] in _ = oldValue } }
+    }
     private(set) var isLoading = false
     private(set) var sortOrder = SortOrder()
     private var privacyPane = ""
@@ -34,6 +37,12 @@ final class FileListViewController: NSViewController {
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static let sizeFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
         return formatter
     }()
 
@@ -162,7 +171,7 @@ final class FileListViewController: NSViewController {
 
     private func reload(selecting names: Set<String>, scroll: Bool) {
         table.reloadData()
-        let rows = IndexSet(items.indices.filter { names.contains(items[$0].name) })
+        let rows = names.isEmpty ? IndexSet() : IndexSet(items.indices.filter { names.contains(items[$0].name) })
         table.selectRowIndexes(rows, byExtendingSelection: false)
         if scroll { table.scrollRowToVisible(rows.first ?? 0) }
         onSelectionChange()
@@ -276,7 +285,7 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         let item = items[row]
         if column.identifier.rawValue == "name" {
             let cell = IconCellView.make(in: tableView)
-            cell.imageView?.image = item.url.icon(size: 16)
+            cell.imageView?.image = FileIcons.icon(for: item)
             cell.textField?.stringValue = item.name
             cell.textField?.isEditable = false
             cell.textField?.delegate = self
@@ -289,7 +298,7 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
             ?? makeDetailCell(identifier, alignment: column.identifier.rawValue == "size" ? .right : .left)
         switch column.identifier.rawValue {
         case "modified": cell.textField?.stringValue = item.modified.map(Self.dateFormatter.string) ?? "—"
-        case "size": cell.textField?.stringValue = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
+        case "size": cell.textField?.stringValue = item.size.map { Self.sizeFormatter.string(fromByteCount: $0) } ?? "—"
         default: cell.textField?.stringValue = item.kind
         }
         return cell
@@ -298,21 +307,15 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
     private var cutPaths: Set<String> { Set(FileClipboard.urls.map(\.path)) }
 
     private func makeDetailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NSTableCellView {
-        let cell = NSTableCellView()
+        let cell = DetailCellView()
         cell.identifier = identifier
         let label = NSTextField(labelWithString: "")
         label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         label.textColor = .secondaryLabelColor
         label.alignment = alignment
         label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(label)
         cell.textField = label
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
         return cell
     }
 
@@ -366,6 +369,13 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
     /// Like Finder: move within a disk, copy between disks. Holding Option leaves only `.copy` allowed.
     private func dropKind(_ sources: [URL], _ target: URL, allowed: NSDragOperation) -> TransferKind {
         allowed.contains(.move) && sources.allSatisfy { FileSystem.isSameVolume($0, target) } ? .move : .copy
+    }
+}
+
+private final class DetailCellView: NSTableCellView {
+    override func layout() {
+        super.layout()
+        textField?.placeCentered(in: bounds, left: 2, right: 2)
     }
 }
 
