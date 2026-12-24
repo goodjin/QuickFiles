@@ -2,9 +2,11 @@ import AppKit
 import QuickFilesCore
 
 /// Shows the current folder as clickable segments, and turns into a text field for typing.
-final class PathBarView: NSView, NSTextFieldDelegate {
+final class PathBarView: FillView, NSTextFieldDelegate {
     var onGo: (PathJump.Destination) -> Void = { _ in }
     var onUp: () -> Void = {}
+    var onBack: () -> Void = {}
+    var onForward: () -> Void = {}
     var onToggleFavorite: () -> Void = {}
     var onFocus: () -> Void = {}
     var onFinish: () -> Void = {}
@@ -13,9 +15,17 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     private let segments = NSPathControl()
     private let field = NSTextField()
     private let star: NSButton
+    private let backButton: NSButton
+    private let forwardButton: NSButton
     private let upButton: NSButton
     private let editButton: NSButton
-    private let marker = NSBox()
+    private let marker = FillView(Theme.accent)
+    private lazy var buttonsLeading = backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+
+    /// Keeps clear of the window buttons.
+    var leadingInset: CGFloat = 0 {
+        didSet { buttonsLeading.constant = leadingInset + 4 }
+    }
     private lazy var panel = SuggestionPanel { [weak self] in self?.go(.folder($0)) }
 
     private var folder = FileManager.default.homeDirectoryForCurrentUser
@@ -23,12 +33,14 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     private var hasFreshSuggestions = true
     private let queue = DispatchQueue(label: "QuickFiles.suggestions", qos: .userInteractive)
 
-    override init(frame: NSRect) {
+    init() {
+        backButton = .symbol("chevron.left", "后退（⌘[）", target: NSNull(), action: #selector(goBack))
+        forwardButton = .symbol("chevron.right", "前进（⌘]）", target: NSNull(), action: #selector(goForward))
         star = .symbol("star", "收藏当前文件夹", target: NSNull(), action: #selector(toggleFavorite))
         upButton = .symbol("arrow.up", "上级文件夹（⌘↑）", target: NSNull(), action: #selector(goUp))
         editButton = .symbol("character.cursor.ibeam", "输入路径或名称（⌘L）", target: NSNull(), action: #selector(edit))
-        super.init(frame: frame)
-        for button in [star, upButton, editButton] { button.target = self }
+        super.init(Theme.chrome)
+        for button in [star, backButton, forwardButton, upButton, editButton] { button.target = self }
 
         segments.pathStyle = .standard
         segments.isEditable = false
@@ -39,57 +51,81 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         segments.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
         field.delegate = self
+        field.isBordered = false
+        field.focusRingType = .none
+        field.backgroundColor = Theme.background
+        field.textColor = Theme.text
+        field.font = Theme.name
         field.isHidden = true
         field.placeholderString = "输入路径，或文件夹名称中的几个字"
         field.setAccessibilityLabel("路径")
         field.usesSingleLineMode = true
         field.cell?.isScrollable = true
 
-        marker.boxType = .custom
-        marker.borderWidth = 0
-        marker.fillColor = .controlAccentColor
-
-        for view in [upButton, segments, field, editButton, star, marker] {
+        for view in [backButton, forwardButton, upButton, segments, field, editButton, star, marker] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 34),
-            upButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            heightAnchor.constraint(equalToConstant: Theme.barHeight),
+            buttonsLeading,
+            forwardButton.leadingAnchor.constraint(equalTo: backButton.trailingAnchor),
+            upButton.leadingAnchor.constraint(equalTo: forwardButton.trailingAnchor),
             segments.leadingAnchor.constraint(equalTo: upButton.trailingAnchor, constant: 6),
             segments.trailingAnchor.constraint(equalTo: editButton.leadingAnchor, constant: -6),
             field.leadingAnchor.constraint(equalTo: segments.leadingAnchor),
             field.trailingAnchor.constraint(equalTo: segments.trailingAnchor),
-            star.leadingAnchor.constraint(equalTo: editButton.trailingAnchor, constant: 4),
-            star.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            star.leadingAnchor.constraint(equalTo: editButton.trailingAnchor),
+            star.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             marker.leadingAnchor.constraint(equalTo: leadingAnchor),
             marker.trailingAnchor.constraint(equalTo: trailingAnchor),
             marker.bottomAnchor.constraint(equalTo: bottomAnchor),
             marker.heightAnchor.constraint(equalToConstant: 2),
         ])
-        for button in [upButton, editButton, star] {
-            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        for button in [backButton, forwardButton, upButton, editButton, star] {
+            button.widthAnchor.constraint(equalToConstant: 22).isActive = true
         }
-        for view in [upButton, segments, field, editButton, star] {
+        for view in [backButton, forwardButton, upButton, segments, field, editButton, star] {
             view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(folder: URL, isFavorite: Bool) {
+    func update(folder: URL, isFavorite: Bool, canGoBack: Bool, canGoForward: Bool) {
         self.folder = folder
-        segments.url = folder
+        showSegments()
+        backButton.isEnabled = canGoBack
+        forwardButton.isEnabled = canGoForward
         upButton.isEnabled = folder.path != "/"
         star.image = NSImage(systemSymbolName: isFavorite ? "star.fill" : "star",
                              accessibilityDescription: isFavorite ? "取消收藏" : "收藏当前文件夹")
-        star.contentTintColor = isFavorite ? .systemYellow : nil
+        star.contentTintColor = isFavorite ? Theme.accent : Theme.dim
         star.toolTip = isFavorite ? "取消收藏" : "收藏当前文件夹"
     }
 
-    var isMarkedActive: Bool {
-        get { !marker.isHidden }
-        set { marker.isHidden = !newValue }
+    var isMarkedActive = true {
+        didSet {
+            guard isMarkedActive != oldValue else { return }
+            color = isMarkedActive ? Theme.chrome : Theme.chromeInactive
+            marker.color = isMarkedActive ? Theme.accent : Theme.line
+            showSegments()
+        }
+    }
+
+    /// Text only, with the current folder standing out.
+    private func showSegments() {
+        segments.url = folder
+        let items = segments.pathItems
+        for (index, item) in items.enumerated() {
+            let isLast = index == items.count - 1
+            item.image = nil
+            item.attributedTitle = NSAttributedString(string: item.title, attributes: [
+                .font: isLast ? Theme.folderName : Theme.name,
+                .foregroundColor: isLast ? (isMarkedActive ? Theme.accent : Theme.text) : Theme.dim,
+            ])
+        }
+        segments.pathItems = items
     }
 
     @objc func edit() {
@@ -110,6 +146,8 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    @objc private func goBack() { onFocus(); onBack() }
+    @objc private func goForward() { onFocus(); onForward() }
     @objc private func goUp() { onFocus(); onUp() }
     @objc private func toggleFavorite() { onToggleFavorite() }
 

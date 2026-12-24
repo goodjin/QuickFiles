@@ -77,7 +77,7 @@ enum MainMenu {
         menu.add("显示隐藏文件", #selector(Window.toggleHiddenFiles(_:)), ".", [.command, .shift])
         menu.add("刷新", #selector(Window.refresh(_:)), "r")
         menu.addItem(.separator())
-        menu.add("显示或隐藏边栏", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])
+        menu.add("显示或隐藏边栏", #selector(Window.toggleSidePanel(_:)), "s", [.command, .control])
         menu.add("全屏幕", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
         return menu
     }

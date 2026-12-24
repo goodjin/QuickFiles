@@ -18,8 +18,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     override func loadView() {
         table.addTableColumn(NSTableColumn(identifier: .init("folder")))
         table.headerView = nil
-        table.style = .sourceList
-        table.rowSizeStyle = .default
+        table.style = .plain
+        table.rowSizeStyle = .custom
+        table.rowHeight = Theme.rowHeight
+        table.intercellSpacing = .zero
+        table.backgroundColor = Theme.sidebar
         table.floatsGroupRows = false
         table.refusesFirstResponder = true
         table.dataSource = self
@@ -34,8 +37,24 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        view = scroll
+        scroll.backgroundColor = Theme.sidebar
+        scroll.automaticallyAdjustsContentInsets = false
+        // The window buttons float over the top of the list.
+        scroll.contentInsets.top = Theme.barHeight
+        let cover = FillView(Theme.sidebar)
+        let container = NSView()
+        for child in [scroll, cover] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.topAnchor.constraint(equalTo: container.topAnchor),
+                child.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
+        }
+        scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor).isActive = true
+        cover.heightAnchor.constraint(equalToConstant: Theme.barHeight).isActive = true
+        view = container
 
         observe(.default, FolderStore.didChange)
         let workspace = NSWorkspace.shared.notificationCenter
@@ -95,16 +114,54 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         switch rows[row] {
         case .header(let title):
             let label = NSTextField(labelWithString: title)
-            label.font = .systemFont(ofSize: 11, weight: .semibold)
-            label.textColor = .secondaryLabelColor
-            return label
-        case .folder(let url, _):
+            label.font = Theme.strongLabel
+            label.textColor = Theme.dim
+            label.translatesAutoresizingMaskIntoConstraints = false
+            let cell = NSTableCellView()
+            cell.addSubview(label)
+            cell.textField = label
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: Theme.inset),
+                label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -3),
+            ])
+            return cell
+        case .folder(let url, let section):
             let cell = IconCellView.make(in: tableView)
-            cell.imageView?.image = url.icon(size: 16)
+            cell.imageView?.image = symbol(for: url, section)
+            cell.imageView?.contentTintColor = section == .recent ? Theme.dim : Theme.accent
+            cell.textField?.font = .systemFont(ofSize: 12)
+            cell.textField?.textColor = Theme.text
             cell.textField?.stringValue = url.displayName
             cell.toolTip = url.path
             return cell
         }
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        ThemedRowView.make(in: tableView)
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        folder(at: row) == nil ? (row == 0 ? 20 : 28) : Theme.rowHeight
+    }
+
+    private static let symbols: [String: NSImage] = {
+        let manager = FileManager.default
+        var symbols = [
+            manager.homeDirectoryForCurrentUser.path: Theme.symbol("house.fill"),
+            "/Applications": Theme.symbol("square.grid.2x2.fill"),
+        ]
+        for (directory, name) in [
+            (.desktopDirectory, "menubar.dock.rectangle"), (.documentDirectory, "doc.fill"), (.downloadsDirectory, "arrow.down.circle.fill"),
+        ] as [(FileManager.SearchPathDirectory, String)] {
+            if let url = manager.urls(for: directory, in: .userDomainMask).first { symbols[url.path] = Theme.symbol(name) }
+        }
+        return symbols
+    }()
+    private static let volumeSymbol = Theme.symbol("internaldrive.fill")
+
+    private func symbol(for url: URL, _ section: Section) -> NSImage {
+        section == .volume ? Self.volumeSymbol : Self.symbols[url.path] ?? FileCategory.folder.image
     }
 
     // MARK: Adding favorites by dropping folders

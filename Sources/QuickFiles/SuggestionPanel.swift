@@ -1,4 +1,5 @@
 import AppKit
+import QuickFilesCore
 
 /// The list of matching folders under the path field. Never takes keyboard focus.
 final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegate {
@@ -19,8 +20,9 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
         table.addTableColumn(NSTableColumn(identifier: .init("folder")))
         table.headerView = nil
-        table.rowHeight = 26
-        table.style = .inset
+        table.rowHeight = Theme.rowHeight
+        table.style = .plain
+        table.intercellSpacing = .zero
         table.backgroundColor = .clear
         table.refusesFirstResponder = true
         table.dataSource = self
@@ -32,20 +34,19 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        let background = NSVisualEffectView()
-        background.material = .menu
-        background.state = .active
-        background.wantsLayer = true
-        background.layer?.cornerRadius = 8
-        background.layer?.masksToBounds = true
-        scroll.autoresizingMask = [.width, .height]
+        let background = FillView(Theme.accent)
+        background.frame.size = NSSize(width: 280, height: 100)
+        let content = FillView(Theme.background)
+        for view in [content, scroll] {
+            view.frame = background.bounds.insetBy(dx: 1, dy: 1)
+            view.autoresizingMask = [.width, .height]
+        }
+        background.addSubview(content)
         background.addSubview(scroll)
-        emptyLabel.textColor = .secondaryLabelColor
-        emptyLabel.frame.origin = NSPoint(x: 16, y: 12)
+        emptyLabel.textColor = Theme.dim
+        emptyLabel.frame.origin = NSPoint(x: Theme.inset, y: 3)
         background.addSubview(emptyLabel)
         panel.contentView = background
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.isReleasedWhenClosed = false
     }
@@ -62,8 +63,8 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
 
         let anchor = window.convertToScreen(view.convert(view.bounds, to: nil))
-        let height = min(CGFloat(max(urls.count, 1)) * (table.rowHeight + table.intercellSpacing.height) + 20, 340)
-        panel.setFrame(NSRect(x: anchor.minX, y: anchor.minY - height - 4, width: max(anchor.width, 280), height: height),
+        let height = min(CGFloat(max(urls.count, 1)) * (table.rowHeight + table.intercellSpacing.height) + 2, 322)
+        panel.setFrame(NSRect(x: anchor.minX, y: anchor.minY - height - 6, width: max(anchor.width, 280), height: height),
                        display: true)
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
     }
@@ -89,18 +90,25 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func numberOfRows(in tableView: NSTableView) -> Int { urls.count }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = ThemedRowView.make(in: tableView)
+        view.alwaysEmphasized = true
+        return view
+    }
+
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         let url = urls[row]
         let text = NSMutableAttributedString(
             string: url.lastPathComponent,
-            attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor]
+            attributes: [.font: Theme.name, .foregroundColor: Theme.text]
         )
         text.append(NSAttributedString(
             string: "   " + url.deletingLastPathComponent().abbreviatedPath,
-            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
+            attributes: [.font: Theme.detail, .foregroundColor: Theme.dim]
         ))
         let cell = IconCellView.make(in: tableView)
-        cell.imageView?.image = url.icon(size: 16)
+        cell.imageView?.image = FileCategory.folder.image
+        cell.imageView?.contentTintColor = FileCategory.folder.color
         cell.textField?.attributedStringValue = text
         return cell
     }
@@ -127,7 +135,7 @@ final class IconCellView: NSTableCellView {
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.inset),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),
             icon.heightAnchor.constraint(equalToConstant: 16),

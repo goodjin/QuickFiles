@@ -42,6 +42,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var panes: [PaneViewController] = []
     private(set) var activePane: PaneViewController!
     private var isClosing = false
+    private var sidebarItem: NSSplitViewItem!
+    private var observers: [NSObjectProtocol] = []
+
+    private lazy var keyBar = KeyBarView([
+        .init(key: "↩", title: "重命名", action: #selector(renameSelection(_:))),
+        .init(key: "空格", title: "预览", action: #selector(quickLook(_:))),
+        .init(key: "⌘L", title: "前往", action: #selector(editPath(_:))),
+        .init(key: "F5", title: "拷贝到另一栏", action: #selector(copyToOtherPane(_:))),
+        .init(key: "F6", title: "移动到另一栏", action: #selector(moveToOtherPane(_:))),
+        .init(key: "⌘⌫", title: "删除", action: #selector(moveToTrash(_:))),
+        .init(key: "⌘\\", title: "双栏", action: #selector(toggleDualPane(_:))),
+        .init(key: "⌘T", title: "新标签页", action: #selector(newTab(_:))),
+        .init(key: "⇧⌘N", title: "新文件夹", action: #selector(newFolder(_:))),
+        .init(key: "⌥⌘N", title: "新文件", action: #selector(newFile(_:))),
+        .init(key: "⌃⌘S", title: "边栏", action: #selector(toggleSidePanel(_:))),
+    ], target: self)
 
     init(session: Session) {
         let window = BrowserWindow(
@@ -60,30 +76,70 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             inNewTab ? pane.openTab(url) : pane.navigate(to: url)
             pane.focusList()
         }
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.minimumThickness = 150
+        split.splitView = ThemedSplitView.make()
+        paneSplit.splitView = ThemedSplitView.make()
+        sidebarItem = NSSplitViewItem(viewController: sidebar)
+        sidebarItem.canCollapse = true
+        sidebarItem.holdingPriority = .init(260)
+        sidebarItem.minimumThickness = 130
         sidebarItem.maximumThickness = 320
         split.addSplitViewItem(sidebarItem)
-        paneSplit.splitView.isVertical = true
         split.addSplitViewItem(NSSplitViewItem(viewController: paneSplit))
 
         session.panes.prefix(2).forEach { addPane($0) }
         activePane = panes[min(max(session.activePane, 0), panes.count - 1)]
-        window.contentViewController = split
+        window.contentViewController = makeContent()
+        window.backgroundColor = Theme.background
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.setContentSize(NSSize(width: 1080, height: 680))
         window.center()
         window.setFrameAutosaveName("main")
-
-        let toolbar = NSToolbar(identifier: "main")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        window.layoutIfNeeded()
+        split.splitView.setPosition(160, ofDividerAt: 0)
         window.initialFirstResponder = activePane.list.table
         paneStateChanged()
+
+        observers = [
+            NotificationCenter.default.addObserver(
+                forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
+            ) { [weak self] _ in self?.updateWindowButtonsInset() },
+        ]
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+    /// The panes with the key bar below them.
+    private func makeContent() -> NSViewController {
+        let content = NSViewController()
+        content.view = NSView()
+        content.addChild(split)
+        for child in [split.view, keyBar] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            content.view.addSubview(child)
+            NSLayoutConstraint.activate([
+                child.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
+                child.trailingAnchor.constraint(equalTo: content.view.trailingAnchor),
+            ])
+        }
+        NSLayoutConstraint.activate([
+            split.view.topAnchor.constraint(equalTo: content.view.topAnchor),
+            split.view.bottomAnchor.constraint(equalTo: keyBar.topAnchor),
+            keyBar.bottomAnchor.constraint(equalTo: content.view.bottomAnchor),
+        ])
+        return content
+    }
+
+    private func updateWindowButtonsInset() {
+        let isExposed = sidebarItem.isCollapsed && window?.styleMask.contains(.fullScreen) == false
+        for (index, pane) in panes.enumerated() {
+            pane.windowButtonsInset = isExposed && index == 0 ? Theme.windowButtonsWidth : 0
+        }
+    }
+
+    private func updateKeyBar() { keyBar.update { isAvailable($0) } }
 
     func windowWillClose(_ notification: Notification) {
         isClosing = true
@@ -103,7 +159,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         pane.onSwitchPane = { [weak self] in self?.focusOtherPane(nil) }
         pane.onQuickLook = { [weak self] in self?.quickLook(nil) }
         pane.onSelectionChange = { [weak self, weak pane] in
-            guard let self, pane === self.activePane, self.isPreviewing else { return }
+            guard let self, pane === self.activePane else { return }
+            self.updateKeyBar()
+            guard self.isPreviewing else { return }
             QLPreviewPanel.shared().reloadData()
         }
         panes.append(pane)
@@ -120,7 +178,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func paneStateChanged() {
         guard activePane != nil, let window else { return }
-        for pane in panes { pane.pathBar.isMarkedActive = panes.count > 1 && pane === activePane }
+        for pane in panes { pane.isMarkedActive = pane === activePane }
+        updateWindowButtonsInset()
+        updateKeyBar()
         window.title = activePane.folder.displayName
         sidebar.highlight(activePane.folder)
         saveSession()
@@ -281,6 +341,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusList()
     }
 
+    @objc func toggleSidePanel(_ sender: Any?) { sidebarItem.animator().isCollapsed.toggle() }
     @objc func focusOtherPane(_ sender: Any?) { otherPane?.focusList() }
     @objc func refresh(_ sender: Any?) { activePane.reload() }
 
@@ -293,7 +354,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     // MARK: Validation
 
     private func isAvailable(_ action: Selector?) -> Bool {
-        let hasSelection = !selection.isEmpty
+        let selectedCount = activePane.selectedCount, hasSelection = selectedCount > 0
         switch action {
         // These share shortcuts with text editing, or would act on files behind an open text field.
         case #selector(moveToTrash(_:)), #selector(duplicateSelection(_:)), #selector(openSelection(_:)),
@@ -304,7 +365,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         case #selector(copyToOtherPane(_:)), #selector(moveToOtherPane(_:)):
             return hasSelection && !isEditingText && otherPane != nil
         case #selector(renameSelection(_:)):
-            return selection.count == 1 && !isEditingText
+            return selectedCount == 1 && !isEditingText
         case #selector(paste(_:)), #selector(pasteMoving(_:)):
             return FileClipboard.hasFiles && !isEditingText
         case #selector(goUp(_:)):
@@ -323,7 +384,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
-extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
+extension MainWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(toggleDualPane(_:)): item.state = panes.count > 1 ? .on : .off
@@ -333,42 +394,6 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
         default: break
         }
         return isAvailable(item.action)
-    }
-
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { isAvailable(item.action) }
-}
-
-extension MainWindowController: NSToolbarDelegate {
-    private static let buttons: [(id: String, symbol: String, label: String, action: Selector)] = [
-        ("back", "chevron.left", "后退（⌘[）", #selector(goBack(_:))),
-        ("forward", "chevron.right", "前进（⌘]）", #selector(goForward(_:))),
-        ("newFile", "doc.badge.plus", "新建文件（⌥⌘N）", #selector(newFile(_:))),
-        ("newFolder", "folder.badge.plus", "新建文件夹（⇧⌘N）", #selector(newFolder(_:))),
-        ("newTab", "plus.square.on.square", "新建标签页（⌘T）", #selector(newTab(_:))),
-        ("dual", "rectangle.split.2x1", "双栏（⌘\\）", #selector(toggleDualPane(_:))),
-    ]
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        let ids = Self.buttons.map { NSToolbarItem.Identifier($0.id) }
-        return [.toggleSidebar, .sidebarTrackingSeparator] + ids.prefix(2) + [.flexibleSpace] + ids.dropFirst(2)
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard let button = Self.buttons.first(where: { $0.id == identifier.rawValue }) else { return nil }
-        let item = NSToolbarItem(itemIdentifier: identifier)
-        item.image = NSImage(systemSymbolName: button.symbol, accessibilityDescription: button.label)
-        item.label = button.label
-        item.toolTip = button.label
-        item.isBordered = true
-        item.isNavigational = ["back", "forward"].contains(button.id)
-        item.target = self
-        item.action = button.action
-        return item
     }
 }
 

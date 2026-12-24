@@ -17,7 +17,7 @@ final class PaneViewController: NSViewController {
     let list = FileListViewController()
     let pathBar = PathBarView()
     private let tabBar = TabBarView()
-    private let statusLabel = NSTextField(labelWithString: "")
+    private lazy var statusBar = StatusBarView(cancelButton: cancelButton)
     private lazy var cancelButton = NSButton.symbol("xmark.circle", "取消操作", target: self, action: #selector(cancelFileOperation))
 
     private var tabs: [Tab]
@@ -46,20 +46,28 @@ final class PaneViewController: NSViewController {
     var canGoForward: Bool { tabs[activeTab].history.canGoForward }
     /// Empty while another folder is loading, so that actions never hit files of the folder just left.
     var selectedItems: [FileItem] { list.folder.path == folder.path ? list.selectedItems : [] }
+    var selectedCount: Int { list.folder.path == folder.path ? list.table.selectedRowIndexes.count : 0 }
     var tabCount: Int { tabs.count }
+
+    /// Room to leave at the top for the window buttons, when nothing else is under them.
+    var windowButtonsInset: CGFloat = 0 { didSet { updateWindowButtonsInset() } }
+
+    var isMarkedActive = true {
+        didSet {
+            pathBar.isMarkedActive = isMarkedActive
+            statusBar.isMarkedActive = isMarkedActive
+        }
+    }
+
+    private func updateWindowButtonsInset() {
+        tabBar.leadingInset = windowButtonsInset
+        pathBar.leadingInset = tabs.count > 1 ? 0 : windowButtonsInset
+    }
     var session: Session.Pane { Session.Pane(tabs: tabs.map(\.history.current.path), activeTab: activeTab) }
 
     override func loadView() {
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.lineBreakMode = .byTruncatingMiddle
-        statusLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let status = NSStackView(views: [statusLabel, cancelButton])
-        status.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        status.heightAnchor.constraint(equalToConstant: 24).isActive = true
-
         addChild(list)
-        let stack = NSStackView(views: [tabBar, pathBar, list.view, status])
+        let stack = NSStackView(views: [tabBar, pathBar, list.view, statusBar])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.alignment = .leading
@@ -68,14 +76,14 @@ final class PaneViewController: NSViewController {
         }
         list.view.setContentHuggingPriority(.init(1), for: .vertical)
         stack.setHuggingPriority(.init(1), for: .horizontal)
-        // The window's toolbar floats over its content, so keep clear of it.
+        // The tabs or path bar take the place of a title bar.
         let container = NSView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: container.safeAreaLayoutGuide.topAnchor),
+            stack.topAnchor.constraint(equalTo: container.topAnchor),
             stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: container.safeAreaLayoutGuide.leadingAnchor),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
         ])
         view = container
@@ -93,6 +101,8 @@ final class PaneViewController: NSViewController {
 
         pathBar.onFocus = { [weak self] in self?.onActivate() }
         pathBar.onUp = { [weak self] in self?.goUp() }
+        pathBar.onBack = { [weak self] in self?.goBack() }
+        pathBar.onForward = { [weak self] in self?.goForward() }
         pathBar.onFinish = { [weak self] in self?.focusList() }
         pathBar.showHidden = { [weak self] in self?.showHidden == true }
         pathBar.onToggleFavorite = { [weak self] in self?.toggleFavorite() }
@@ -291,6 +301,7 @@ final class PaneViewController: NSViewController {
         pendingFollowUp = {}
         switch result {
         case .success(let items):
+            statusBar.updateDisk(for: folder)
             list.show(items, in: folder, selection: selection)
             followUp()
         case .failure(let error):
@@ -308,30 +319,22 @@ final class PaneViewController: NSViewController {
     private func updateTabBar() {
         let folders = tabs.map(\.history.current)
         tabBar.update(titles: folders.map(\.displayName), tooltips: folders.map(\.path), selected: activeTab)
+        updateWindowButtonsInset()
     }
 
     private func updatePathBar() {
-        pathBar.update(folder: folder, isFavorite: AppDelegate.folders.isFavorite(folder))
+        pathBar.update(folder: folder, isFavorite: AppDelegate.folders.isFavorite(folder),
+                       canGoBack: canGoBack, canGoForward: canGoForward)
     }
 
     private func updateStatus() {
         let runner = OperationRunner.shared
         cancelButton.isHidden = runner.status == nil
-        if let status = runner.status {
-            statusLabel.stringValue = status
-            return
-        }
         let selected = list.selectedItems
-        var parts = [selected.isEmpty ? "\(list.items.count) 项" : "已选择 \(selected.count) 项，共 \(list.items.count) 项"]
+        let count = selected.isEmpty ? "\(list.items.count) 项" : "\(selected.count) / \(list.items.count) 项"
         let sizes = selected.compactMap(\.size)
-        if !sizes.isEmpty {
-            parts.append(ByteCountFormatter.string(fromByteCount: sizes.reduce(0, +), countStyle: .file))
-        }
-        if selected.isEmpty,
-           let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity {
-            parts.append("可用空间 \(ByteCountFormatter.string(fromByteCount: Int64(free), countStyle: .file))")
-        }
-        statusLabel.stringValue = parts.joined(separator: "，")
+        let size = sizes.isEmpty ? "" : ByteCountFormatter.string(fromByteCount: sizes.reduce(0, +), countStyle: .file)
+        statusBar.update(count: count, detail: runner.status ?? size)
     }
 
     @objc private func cancelFileOperation() { OperationRunner.shared.cancel() }

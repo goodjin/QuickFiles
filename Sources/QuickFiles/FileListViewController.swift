@@ -27,6 +27,7 @@ final class FileListViewController: NSViewController {
     private var renameWasCancelled = false
     private var pendingItems: [FileItem]?
     private var fittedWidth: CGFloat = 0
+    private var largestSize: Int64 = 0
     private var clipboardObserver: NSObjectProtocol?
 
     private static let dateFormatter: DateFormatter = {
@@ -37,10 +38,10 @@ final class FileListViewController: NSViewController {
 
     override func loadView() {
         for (id, title, width, minimum) in [
-            ("name", "名称", 320, 120), ("modified", "修改日期", 122, 90), ("size", "大小", 70, 60), ("kind", "种类", 90, 60),
+            ("name", "名称", 320, 120), ("modified", "修改日期", 122, 90), ("size", "大小", 76, 60), ("kind", "种类", 110, 60),
         ] as [(String, String, CGFloat, CGFloat)] {
             let column = NSTableColumn(identifier: .init(id))
-            column.title = title
+            column.headerCell = ThemedHeaderCell(textCell: title)
             column.width = width
             column.minWidth = minimum
             column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: id == "name" || id == "kind")
@@ -48,9 +49,12 @@ final class FileListViewController: NSViewController {
             table.addTableColumn(column)
         }
         table.sortDescriptors = [NSSortDescriptor(key: "name", ascending: true)]
-        table.style = .fullWidth
-        table.rowHeight = 24
-        table.usesAlternatingRowBackgroundColors = true
+        table.style = .plain
+        table.rowHeight = Theme.rowHeight
+        table.intercellSpacing = .zero
+        table.backgroundColor = Theme.background
+        table.headerView?.frame.size.height = Theme.rowHeight
+        table.cornerView = nil
         table.allowsMultipleSelection = true
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.dataSource = self
@@ -70,7 +74,7 @@ final class FileListViewController: NSViewController {
         scroll.autohidesScrollers = true
 
         message.alignment = .center
-        message.textColor = .secondaryLabelColor
+        message.textColor = Theme.dim
         settingsButton.target = self
         settingsButton.action = #selector(openPrivacySettings)
         let overlay = NSStackView(views: [message, settingsButton])
@@ -104,9 +108,11 @@ final class FileListViewController: NSViewController {
         super.viewDidLayout()
         guard let width = table.enclosingScrollView?.contentSize.width, width != fittedWidth else { return }
         fittedWidth = width
-        let others = table.tableColumns.dropFirst().reduce(0) { $0 + $1.width }
-        let spacing = table.intercellSpacing.width * CGFloat(table.numberOfColumns)
-        table.tableColumns[0].width = max(table.tableColumns[0].minWidth, width - others - spacing)
+        // In a narrow pane the name needs the room more; the icon already tells the type.
+        table.tableColumn(withIdentifier: .init("kind"))?.isHidden = width < 520
+        table.tableColumn(withIdentifier: .init("modified"))?.isHidden = width < 340
+        let others = table.tableColumns.dropFirst().filter { !$0.isHidden }.reduce(0) { $0 + $1.width }
+        table.tableColumns[0].width = max(table.tableColumns[0].minWidth, width - others)
     }
 
     // MARK: Content
@@ -148,6 +154,7 @@ final class FileListViewController: NSViewController {
     }
 
     private func reload(selecting names: Set<String>, scroll: Bool) {
+        largestSize = items.lazy.compactMap(\.size).max() ?? 0
         table.reloadData()
         let rows = IndexSet(items.indices.filter { names.contains(items[$0].name) })
         table.selectRowIndexes(rows, byExtendingSelection: false)
@@ -236,7 +243,7 @@ extension FileListViewController: NSTextFieldDelegate {
         field.isEditable = false
         let item = items[row]
         let name = field.stringValue
-        field.stringValue = item.name
+        field.attributedStringValue = styledName(item)
         let newItems = pendingItems
         pendingItems = nil
 
@@ -258,8 +265,12 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         let item = items[row]
         if column.identifier.rawValue == "name" {
             let cell = IconCellView.make(in: tableView)
-            cell.imageView?.image = item.url.icon(size: 16)
-            cell.textField?.stringValue = item.name
+            let category = FileCategory(item)
+            cell.imageView?.image = category.image
+            cell.imageView?.contentTintColor = category.color
+            cell.textField?.font = item.isFolder ? Theme.folderName : Theme.name
+            cell.textField?.textColor = Theme.text
+            cell.textField?.attributedStringValue = styledName(item)
             cell.textField?.isEditable = false
             cell.textField?.delegate = self
             let isDimmed = item.isHidden || FileClipboard.isCut && cutPaths.contains(item.url.path)
@@ -268,31 +279,53 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
         let identifier = NSUserInterfaceItemIdentifier("detail-\(column.identifier.rawValue)")
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView
-            ?? makeDetailCell(identifier, alignment: column.identifier.rawValue == "size" ? .right : .left)
+            ?? makeDetailCell(identifier, isSize: column.identifier.rawValue == "size")
         switch column.identifier.rawValue {
         case "modified": cell.textField?.stringValue = item.modified.map(Self.dateFormatter.string) ?? "—"
         case "size": cell.textField?.stringValue = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
+            (cell as? SizeCellView)?.fraction = largestSize > 0 ? CGFloat(item.size ?? 0) / CGFloat(largestSize) : 0
         default: cell.textField?.stringValue = item.kind
         }
         return cell
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        ThemedRowView.make(in: tableView, striped: row % 2 == 1)
+    }
+
+    /// The extension is dimmed so that the names themselves are quick to scan.
+    private func styledName(_ item: FileItem) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: item.name, attributes: [
+            .font: item.isFolder ? Theme.folderName : Theme.name, .foregroundColor: Theme.text,
+            .paragraphStyle: Self.nameStyle,
+        ])
+        let stem = (FileNaming.split(item.name, isFolder: item.isFolder).stem as NSString).length
+        text.addAttribute(.foregroundColor, value: Theme.dim, range: NSRange(location: stem, length: text.length - stem))
+        return text
+    }
+
+    private static let nameStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingMiddle
+        return style
+    }()
+
     private var cutPaths: Set<String> { Set(FileClipboard.urls.map(\.path)) }
 
-    private func makeDetailCell(_ identifier: NSUserInterfaceItemIdentifier, alignment: NSTextAlignment) -> NSTableCellView {
-        let cell = NSTableCellView()
+    private func makeDetailCell(_ identifier: NSUserInterfaceItemIdentifier, isSize: Bool) -> NSTableCellView {
+        let cell = isSize ? SizeCellView() : NSTableCellView()
         cell.identifier = identifier
         let label = NSTextField(labelWithString: "")
-        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        label.textColor = .secondaryLabelColor
-        label.alignment = alignment
+        label.font = Theme.detail
+        label.textColor = Theme.dim
+        label.alignment = isSize ? .right : .left
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(label)
         cell.textField = label
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 3),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         return cell
@@ -348,6 +381,18 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
     /// Like Finder: move within a disk, copy between disks. Holding Option leaves only `.copy` allowed.
     private func dropKind(_ sources: [URL], _ target: URL, allowed: NSDragOperation) -> TransferKind {
         allowed.contains(.move) && sources.allSatisfy { FileSystem.isSameVolume($0, target) } ? .move : .copy
+    }
+}
+
+/// A size with a bar behind it, relative to the largest file in the folder.
+private final class SizeCellView: NSTableCellView {
+    var fraction: CGFloat = 0 { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let width = (bounds.width - 4) * fraction
+        guard width >= 2 else { return }
+        Theme.sizeBar.setFill()
+        NSRect(x: bounds.maxX - 2 - width, y: 3, width: width, height: bounds.height - 6).fill()
     }
 }
 
