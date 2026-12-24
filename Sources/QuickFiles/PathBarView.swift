@@ -77,6 +77,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(folder: URL, isFavorite: Bool) {
+        let moved = folder.path != self.folder.path
         self.folder = folder
         segments.url = folder
         styleSegments()
@@ -85,6 +86,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
                              accessibilityDescription: isFavorite ? "取消收藏" : "收藏当前文件夹")
         star.contentTintColor = isFavorite ? .systemYellow : nil
         star.toolTip = isFavorite ? "取消收藏" : "收藏当前文件夹"
+        if moved { finish() }
     }
 
     /// Set for the pane that takes keyboard commands while two are open.
@@ -110,6 +112,10 @@ final class PathBarView: NSView, NSTextFieldDelegate {
 
     @objc func edit() {
         onFocus()
+        // An open preview would keep the keyboard.
+        window?.makeKey()
+        // Focusing the field again would end editing, which closes it.
+        if let editor = field.currentEditor() { return editor.selectAll(nil) }
         field.stringValue = folder.path
         field.isHidden = false
         segments.isHidden = true

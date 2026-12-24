@@ -30,9 +30,14 @@ public enum PathJump {
     public static func destination(for text: String, relativeTo folder: URL, home: URL) -> Destination? {
         let text = clean(text)
         guard !text.isEmpty else { return nil }
-        let url = expand(text, relativeTo: folder, home: home)
-        if FileSystem.isDirectory(url) { return .folder(url) }
-        return FileSystem.exists(url) ? .file(url) : nil
+        // A path copied from a terminal may have its spaces escaped.
+        let unescaped = text.replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
+        for text in text == unescaped ? [text] : [text, unescaped] {
+            let url = expand(text, relativeTo: folder, home: home)
+            if FileSystem.isDirectory(url) { return .folder(FileSystem.withNamesOnDisk(url)) }
+            if FileSystem.exists(url) { return .file(FileSystem.withNamesOnDisk(url)) }
+        }
+        return nil
     }
 
     /// Accepts paths pasted from a terminal or browser: surrounding quotes and file:// URLs.
@@ -62,7 +67,7 @@ public enum PathJump {
                 parent = expand(String(text[...slash]), relativeTo: folder, home: home)
                 query = String(text[text.index(after: slash)...])
             }
-            return rank(subfolders(of: parent, showHidden: showHidden || query.hasPrefix(".")), query, limit)
+            return rank(subfolders(of: FileSystem.withNamesOnDisk(parent), showHidden: showHidden || query.hasPrefix(".")), query, limit)
         }
 
         var seen = Set<String>()
@@ -85,18 +90,19 @@ public enum PathJump {
             .map(\.1)
     }
 
-    /// Lower is better: exact, then prefix, then substring, then letters in order. Nil means no match.
+    /// Lower is better: exact, then prefix, then substring, then pinyin, then letters in order. Nil means no match.
     static func score(_ name: String, _ query: String) -> Int? {
         let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
         if name.compare(query, options: options) == .orderedSame { return 0 }
         if let range = name.range(of: query, options: options) {
             return range.lowerBound == name.startIndex ? 1 : 2
         }
+        if let position = Pinyin.matchPosition(name, query) { return position == 0 ? 3 : 4 }
         var rest = Substring(name.lowercased())
         for character in query.lowercased() {
             guard let index = rest.firstIndex(of: character) else { return nil }
             rest = rest[rest.index(after: index)...]
         }
-        return 3
+        return 5
     }
 }
