@@ -6,6 +6,7 @@ final class PaneViewController: NSViewController {
     private struct Tab {
         var history: NavigationHistory
         var selection: [String] = []
+        var scrollOffset: CGFloat?
     }
 
     var onActivate: () -> Void = {}
@@ -37,6 +38,7 @@ final class PaneViewController: NSViewController {
         }
         activeTab = min(max(session.activeTab, 0), tabs.count - 1)
         super.init(nibName: nil, bundle: nil)
+        if let sort = session.sort { list.sortOrder = sort }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -63,7 +65,7 @@ final class PaneViewController: NSViewController {
         tabBar.leadingInset = windowButtonsInset
         pathBar.leadingInset = tabs.count > 1 ? 0 : windowButtonsInset
     }
-    var session: Session.Pane { Session.Pane(tabs: tabs.map(\.history.current.path), activeTab: activeTab) }
+    var session: Session.Pane { Session.Pane(tabs: tabs.map(\.history.current.path), activeTab: activeTab, sort: list.sortOrder) }
 
     override func loadView() {
         addChild(list)
@@ -80,11 +82,15 @@ final class PaneViewController: NSViewController {
         let container = NSView()
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
+        // The split item's minimum counts the part under the sidebar. Beats dragging the divider, not resizing the window.
+        let minimumWidth = stack.widthAnchor.constraint(greaterThanOrEqualToConstant: 220)
+        minimumWidth.priority = .init(495)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: container.topAnchor),
             stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            minimumWidth,
         ])
         view = container
 
@@ -97,6 +103,7 @@ final class PaneViewController: NSViewController {
     private func connect() {
         tabBar.onSelect = { [weak self] in self?.selectTab($0) }
         tabBar.onClose = { [weak self] in self?.closeTab($0) }
+        tabBar.onDrop = { [weak self] in self?.drop($0, into: $1, $2) }
         tabBar.onNew = { [weak self] in self.map { $0.openTab($0.folder) } }
 
         pathBar.onFocus = { [weak self] in self?.onActivate() }
@@ -129,11 +136,9 @@ final class PaneViewController: NSViewController {
                 try $0.rename(item.url, to: name)
             }, completion: { [weak self] in self?.reload(selecting: $0.results) })
         }
-        list.onDrop = { [weak self] sources, target, kind in
-            OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self?.view.window) { result in
-                self?.reload(selecting: result.results)
-            }
-        }
+        list.onSort = { [weak self] in self?.onChange() }
+        list.acceptsDrops = { [weak self] in self.map { $0.list.folder.path == $0.folder.path } ?? false }
+        list.onDrop = { [weak self] in self?.drop($0, into: $1, $2) }
 
         observers = [
             NotificationCenter.default.addObserver(forName: FolderStore.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -146,6 +151,12 @@ final class PaneViewController: NSViewController {
                 forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in self?.reload() },
         ]
+    }
+
+    private func drop(_ sources: [URL], into target: URL, _ kind: TransferKind) {
+        OperationRunner.shared.transfer(sources, into: target, kind: kind, in: view.window) { [weak self] result in
+            self?.reload(selecting: result.results)
+        }
     }
 
     func focusList() { view.window?.makeFirstResponder(list.table) }
@@ -226,7 +237,7 @@ final class PaneViewController: NSViewController {
         if index != activeTab {
             rememberSelection()
             activeTab = index
-            folderChanged(selecting: tabs[index].selection)
+            folderChanged(selecting: tabs[index].selection, offset: tabs[index].scrollOffset)
         }
         onActivate()
         focusList()
@@ -242,7 +253,7 @@ final class PaneViewController: NSViewController {
         tabs.remove(at: index)
         if index < activeTab || activeTab == tabs.count { activeTab -= 1 }
         if wasActive {
-            folderChanged(selecting: tabs[activeTab].selection)
+            folderChanged(selecting: tabs[activeTab].selection, offset: tabs[activeTab].scrollOffset)
         } else {
             updateTabBar()
             onChange()
@@ -253,14 +264,16 @@ final class PaneViewController: NSViewController {
 
     private func rememberSelection() {
         tabs[activeTab].selection = selectedItems.map(\.name)
+        tabs[activeTab].scrollOffset = list.folder.path == folder.path ? list.scrollOffset : nil
     }
 
     // MARK: Loading
 
-    private func folderChanged(selecting names: [String]) {
+    private func folderChanged(selecting names: [String], offset: CGFloat? = nil) {
         watcher = FolderWatcher(folder) { [weak self] in self?.reload() }
         updateTabBar()
         updatePathBar()
+        pendingOffset = offset
         load(selection: names)
         onChange()
     }
@@ -280,6 +293,7 @@ final class PaneViewController: NSViewController {
     /// Selection asked for by a load that a newer one overtook before it was shown.
     private var pendingSelection: [String]?
     private var pendingFollowUp: () -> Void = {}
+    private var pendingOffset: CGFloat?
 
     private func load(selection: [String]?, then followUp: (() -> Void)? = nil) {
         loadGeneration += 1
@@ -296,13 +310,14 @@ final class PaneViewController: NSViewController {
     }
 
     private func finishLoading(_ result: Result<[FileItem], Error>, _ folder: URL) {
-        let selection = pendingSelection, followUp = pendingFollowUp
+        let selection = pendingSelection, followUp = pendingFollowUp, offset = pendingOffset
         pendingSelection = nil
         pendingFollowUp = {}
+        pendingOffset = nil
         switch result {
         case .success(let items):
             statusBar.updateDisk(for: folder)
-            list.show(items, in: folder, selection: selection)
+            list.show(items, in: folder, selection: selection, offset: offset)
             followUp()
         case .failure(let error):
             if !FileSystem.isDirectory(folder) {
@@ -317,8 +332,7 @@ final class PaneViewController: NSViewController {
     // MARK: Display
 
     private func updateTabBar() {
-        let folders = tabs.map(\.history.current)
-        tabBar.update(titles: folders.map(\.displayName), tooltips: folders.map(\.path), selected: activeTab)
+        tabBar.update(folders: tabs.map(\.history.current), selected: activeTab)
         updateWindowButtonsInset()
     }
 

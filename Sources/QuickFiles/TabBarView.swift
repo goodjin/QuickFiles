@@ -1,10 +1,12 @@
 import AppKit
+import QuickFilesCore
 
 /// The row of tabs above a pane. Hidden while there is only one tab.
 final class TabBarView: FillView {
     var onSelect: (Int) -> Void = { _ in }
     var onClose: (Int) -> Void = { _ in }
     var onNew: () -> Void = {}
+    var onDrop: (_ sources: [URL], _ folder: URL, TransferKind) -> Void = { _, _, _ in }
 
     private let stack = NSStackView()
 
@@ -40,16 +42,16 @@ final class TabBarView: FillView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func update(titles: [String], tooltips: [String], selected: Int) {
+    func update(folders: [URL], selected: Int) {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for (index, title) in titles.enumerated() {
-            let tab = TabItemView(title: title, number: index + 1, isSelected: index == selected)
-            tab.toolTip = tooltips[index]
+        for (index, folder) in folders.enumerated() {
+            let tab = TabItemView(folder: folder, number: index + 1, isSelected: index == selected)
             tab.onSelect = { [weak self] in self?.onSelect(index) }
             tab.onClose = { [weak self] in self?.onClose(index) }
+            tab.onDrop = { [weak self] in self?.onDrop($0, folder, $1) }
             stack.addArrangedSubview(tab)
         }
-        isHidden = titles.count < 2
+        isHidden = folders.count < 2
     }
 
     @objc private func newTab() { onNew() }
@@ -58,19 +60,28 @@ final class TabBarView: FillView {
 private final class TabItemView: FillView {
     var onSelect: () -> Void = {}
     var onClose: () -> Void = {}
+    var onDrop: ([URL], TransferKind) -> Void = { _, _ in }
+    private let folder: URL
     private let isSelected: Bool
+    private var isDropTarget = false {
+        didSet { color = isDropTarget ? Theme.selection : isSelected ? Theme.chrome : Theme.chromeInactive }
+    }
+    private var springTimer: Timer?
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    init(title: String, number: Int, isSelected: Bool) {
+    init(folder: URL, number: Int, isSelected: Bool) {
+        self.folder = folder
         self.isSelected = isSelected
         super.init(isSelected ? Theme.chrome : Theme.chromeInactive)
+        toolTip = folder.path
+        registerForDraggedTypes([.fileURL])
 
         // The number is the tab's shortcut: ⌘1 to ⌘9.
         let shortcut = NSTextField(labelWithString: number < 10 ? "\(number)" : "")
         shortcut.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         shortcut.textColor = isSelected ? Theme.accent : Theme.dim
-        let label = NSTextField(labelWithString: title)
+        let label = NSTextField(labelWithString: folder.displayName)
         label.lineBreakMode = .byTruncatingMiddle
         label.font = isSelected ? Theme.strongLabel : Theme.label
         label.textColor = isSelected ? Theme.text : Theme.dim
@@ -83,8 +94,8 @@ private final class TabItemView: FillView {
             addSubview(view)
         }
         let preferredWidth = widthAnchor.constraint(equalToConstant: 150)
-        // Stronger than hugging, yet weak enough not to widen the window when tabs run out of room.
-        preferredWidth.priority = .init(480)
+        // Weaker than what holds the panes' widths (250), so tabs shrink instead of pushing the divider.
+        preferredWidth.priority = .init(240)
         NSLayoutConstraint.activate([
             preferredWidth,
             shortcut.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Theme.inset),
@@ -98,7 +109,7 @@ private final class TabItemView: FillView {
         ])
         setAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
-        setAccessibilityLabel(title)
+        setAccessibilityLabel(folder.displayName)
         setAccessibilityValue(isSelected ? 1 : 0)
     }
 
@@ -109,6 +120,41 @@ private final class TabItemView: FillView {
     override func accessibilityPerformPress() -> Bool { onSelect(); return true }
 
     @objc private func closeTab() { onClose() }
+
+    // MARK: Dropping files
+
+    override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
+        if !isSelected {
+            // Resting on a tab opens it, so files can go into one of its folders.
+            let timer = Timer(timeInterval: 0.8, repeats: false) { [weak self] _ in self?.onSelect() }
+            RunLoop.main.add(timer, forMode: .common)
+            springTimer = timer
+        }
+        return draggingUpdated(info)
+    }
+
+    override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+        let kind = FileDrop.kind(of: info, into: folder)
+        if isDropTarget != (kind != nil) { isDropTarget = kind != nil }
+        return kind?.dragOperation ?? []
+    }
+
+    override func draggingExited(_ info: NSDraggingInfo?) { endDrag() }
+    override func draggingEnded(_ info: NSDraggingInfo) { endDrag() }
+
+    override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+        endDrag()
+        guard let kind = FileDrop.kind(of: info, into: folder) else { return false }
+        let sources = FileClipboard.urls(on: info.draggingPasteboard)
+        DispatchQueue.main.async { [onDrop] in onDrop(sources, kind) }
+        return true
+    }
+
+    private func endDrag() {
+        springTimer?.invalidate()
+        springTimer = nil
+        isDropTarget = false
+    }
 }
 
 extension NSButton {

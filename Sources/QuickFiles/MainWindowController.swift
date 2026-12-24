@@ -44,6 +44,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private var isClosing = false
     private var sidebarItem: NSSplitViewItem!
     private var observers: [NSObjectProtocol] = []
+    /// The left pane's share of the width beside the sidebar.
+    private var paneShare: CGFloat = 0.5
     private var focusObservation: NSKeyValueObservation?
 
     private lazy var keyBar = KeyBarView([
@@ -87,6 +89,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(NSSplitViewItem(viewController: paneSplit))
 
+        if let share = session.split, share > 0, share < 1 { paneShare = share }
         session.panes.prefix(2).forEach { addPane($0) }
         activePane = panes[min(max(session.activePane, 0), panes.count - 1)]
         window.contentViewController = makeContent()
@@ -99,12 +102,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.layoutIfNeeded()
         split.splitView.setPosition(160, ofDividerAt: 0)
         window.initialFirstResponder = activePane.list.table
+        dividePanes()
         paneStateChanged()
 
         observers = [
             NotificationCenter.default.addObserver(
                 forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView, queue: .main
             ) { [weak self] _ in self?.updateWindowButtonsInset() },
+            NotificationCenter.default.addObserver(
+                forName: NSSplitView.didResizeSubviewsNotification, object: paneSplit.splitView, queue: .main
+            ) { [weak self] note in
+                // Only a dragged divider carries its index; resizing the window does not change the user's choice.
+                if note.userInfo?["NSSplitViewDividerIndex"] != nil { self?.dividerMoved() }
+            },
         ]
         focusObservation = window.observe(\.firstResponder) { [weak self] _, _ in self?.updateKeyBar() }
     }
@@ -190,7 +200,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func saveSession() {
         guard !isClosing, let active = panes.firstIndex(where: { $0 === activePane }) else { return }
-        Session(panes: panes.map(\.session), activePane: active).save()
+        Session(panes: panes.map(\.session), activePane: active, split: panes.count > 1 ? Double(paneShare) : nil).save()
+    }
+
+    /// The width panes share, and how far the sidebar reaches over the left one.
+    private var paneSpace: (inset: CGFloat, width: CGFloat) {
+        let inset = paneSplit.view.safeAreaInsets.left
+        return (inset, paneSplit.view.bounds.width - inset)
+    }
+
+    private func dividePanes() {
+        guard panes.count > 1 else { return }
+        // Laying out a new pane moves the divider too, which would replace the wanted share.
+        let share = paneShare
+        window?.layoutIfNeeded()
+        let space = paneSpace
+        paneSplit.splitView.setPosition(space.inset + space.width * share, ofDividerAt: 0)
+    }
+
+    private func dividerMoved() {
+        let space = paneSpace
+        guard panes.count > 1, space.width > 0 else { return }
+        paneShare = min(max((panes[0].view.frame.maxX - space.inset) / space.width, 0.05), 0.95)
+        saveSession()
     }
 
     private var otherPane: PaneViewController? { panes.first { $0 !== activePane } }
@@ -336,9 +368,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc func toggleDualPane(_ sender: Any?) {
         if let otherPane { return closePane(otherPane) }
         addPane(Session.Pane(tabs: [activePane.folder.path], activeTab: 0))
-        let width = paneSplit.view.bounds.width
-        paneSplit.view.layoutSubtreeIfNeeded()
-        paneSplit.splitView.setPosition(width / 2, ofDividerAt: 0)
+        paneShare = 0.5
+        dividePanes()
         activate(panes[1])
         focusList()
     }
