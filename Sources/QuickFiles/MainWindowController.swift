@@ -7,24 +7,26 @@ final class BrowserWindow: NSWindow {
 
     // While text is being edited these undo typing, otherwise the last file operation.
     @objc func undo(_ sender: Any?) {
-        isEditingText ? undoManager?.undo() : controller?.undoFileOperation()
+        isEditingText ? textUndoManager?.undo() : controller?.undoFileOperation()
     }
 
     @objc func redo(_ sender: Any?) {
-        isEditingText ? undoManager?.redo() : controller?.redoFileOperation()
+        isEditingText ? textUndoManager?.redo() : controller?.redoFileOperation()
     }
 
     var isEditingText: Bool { firstResponder is NSText }
+
+    private var textUndoManager: UndoManager? { firstResponder?.undoManager }
 
     override func validateMenuItem(_ item: NSMenuItem) -> Bool {
         let runner = OperationRunner.shared
         switch item.action {
         case #selector(undo(_:)):
             item.title = isEditingText ? "撤销" : "撤销" + (runner.undoTitle ?? "")
-            return isEditingText ? undoManager?.canUndo == true : runner.undoTitle != nil
+            return isEditingText ? textUndoManager?.canUndo == true : runner.undoTitle != nil
         case #selector(redo(_:)):
             item.title = isEditingText ? "重做" : "重做" + (runner.redoTitle ?? "")
-            return isEditingText ? undoManager?.canRedo == true : runner.redoTitle != nil
+            return isEditingText ? textUndoManager?.canRedo == true : runner.redoTitle != nil
         default:
             return super.validateMenuItem(item)
         }
@@ -187,7 +189,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         focusList()
     }
 
-    private var selection: [FileItem] { activePane.list.selectedItems }
+    private var selection: [FileItem] { activePane.selectedItems }
     private var isEditingText: Bool { (window as? BrowserWindow)?.isEditingText == true }
 
     // MARK: File actions
@@ -240,9 +242,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc func pasteMoving(_ sender: Any?) { paste(moving: true) }
 
     private func paste(moving: Bool) {
-        transfer(FileClipboard.urls, to: activePane, moving ? .move : .copy) { result in
-            // The moved files are gone from where the clipboard points.
-            if moving, !result.changes.isEmpty { FileClipboard.clear() }
+        let sources = FileClipboard.urls, isCut = FileClipboard.isCut, changeCount = FileClipboard.changeCount
+        transfer(sources, to: activePane, moving ? .move : .copy) { result in
+            let moved = result.changes.compactMap { change -> URL? in
+                if case .moved(let from, _) = change { return from } else { return nil }
+            }
+            guard !moved.isEmpty, FileClipboard.changeCount == changeCount else { return }
+            // Moved files are gone from where the clipboard points; skipped ones can still be pasted elsewhere.
+            let remaining = sources.filter { !moved.contains($0) }
+            remaining.isEmpty ? FileClipboard.clear() : FileClipboard.write(remaining, cut: isCut)
         }
     }
 

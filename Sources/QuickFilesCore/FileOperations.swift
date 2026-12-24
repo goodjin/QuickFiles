@@ -30,6 +30,8 @@ public struct OperationResult {
     /// Where the affected items ended up, for selecting them afterwards.
     public var results: [URL] = []
     public var failures: [FileFailure] = []
+    /// Changes a revert could not reverse because the name is taken, worth trying again later.
+    public var blocked: [FileChange] = []
 
     public init() {}
 }
@@ -114,11 +116,14 @@ public final class FileOperations {
         }
     }
 
+    /// `policy` applies to the `confirmed` sources, the ones the user was asked about. Collisions that
+    /// turn up later keep both files.
     public func transfer(
         _ sources: [URL],
         into folder: URL,
         kind: TransferKind,
         policy: ConflictPolicy,
+        confirmed: [URL],
         cancellation: CancellationFlag = CancellationFlag(),
         progress: Progress = { _, _, _ in }
     ) -> OperationResult {
@@ -127,7 +132,8 @@ public final class FileOperations {
             if cancellation.isCancelled { break }
             progress(index, sources.count, source.lastPathComponent)
             do {
-                try transferOne(source, into: folder, kind: kind, policy: policy,
+                try transferOne(source, into: folder, kind: kind,
+                                policy: confirmed.contains(source) ? policy : .keepBoth,
                                 cancellation: cancellation, result: &result)
             } catch FileOperationError.cancelled {
                 break
@@ -153,7 +159,8 @@ public final class FileOperations {
             throw FileOperationError.intoItself
         } else if FileSystem.exists(target) {
             // An item this same batch just put there must never be replaced by a later one.
-            let effective = result.results.contains(target) && policy == .replace ? .keepBoth : policy
+            let isOurs = result.results.contains { FileSystem.isSameItem($0, target) }
+            let effective = isOurs && policy == .replace ? .keepBoth : policy
             switch effective {
             case .skip:
                 return
@@ -248,6 +255,7 @@ public final class FileOperations {
                     result.results.append(original)
                 }
             } catch {
+                if case FileOperationError.alreadyExists = error { result.blocked.insert(change, at: 0) }
                 result.failures.append(FileFailure(url: change.primaryURL, message: error.localizedDescription))
             }
         }
