@@ -80,7 +80,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     @objc private func clicked() {
         guard let (url, _) = folder(at: table.clickedRow) else { return }
-        onOpen(url, NSEvent.modifierFlags.contains(.command))
+        // The first click reorders the recents, so the second of a double-click would open another folder.
+        let isRepeat = NSApp.currentEvent.map { $0.type == .leftMouseUp && $0.clickCount > 1 } ?? false
+        if !isRepeat { onOpen(url, NSEvent.modifierFlags.contains(.command)) }
         if let current { highlight(current) }
     }
 

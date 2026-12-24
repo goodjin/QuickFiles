@@ -17,16 +17,31 @@ public struct NavigationHistory {
         current = url
     }
 
-    public mutating func goBack() {
-        guard let previous = back.popLast() else { return }
+    /// Moves to the last folder that still exists, forgetting those that do not.
+    public mutating func goBack(where exists: (URL) -> Bool = { _ in true }) {
+        guard let previous = Self.pop(&back, not: current, where: exists) else { return }
         forward.append(current)
         current = previous
     }
 
-    public mutating func goForward() {
-        guard let next = forward.popLast() else { return }
+    public mutating func goForward(where exists: (URL) -> Bool = { _ in true }) {
+        guard let next = Self.pop(&forward, not: current, where: exists) else { return }
         back.append(current)
         current = next
+    }
+
+    /// Stands in for a current folder that was deleted, which is not a step of its own.
+    public mutating func replaceCurrent(with url: URL) {
+        current = url
+        while back.last?.path == url.path { back.removeLast() }
+        while forward.last?.path == url.path { forward.removeLast() }
+    }
+
+    private static func pop(_ stack: inout [URL], not current: URL, where exists: (URL) -> Bool) -> URL? {
+        while let url = stack.popLast() {
+            if url.path != current.path, exists(url) { return url }
+        }
+        return nil
     }
 }
 

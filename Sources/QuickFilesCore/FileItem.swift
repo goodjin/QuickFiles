@@ -122,6 +122,19 @@ public enum FileSystem {
         return false
     }
 
+    /// Spells the path the way the disk does, so `/users/ME` and `/Users/me` count as one folder.
+    public static func withNamesOnDisk(_ url: URL) -> URL {
+        var result = URL(fileURLWithPath: "/")
+        for component in url.pathComponents.dropFirst() {
+            result.appendPathComponent(component)
+            // A mounted disk may be named differently from its folder, so only the case is taken over.
+            guard let name = (try? result.resourceValues(forKeys: [.nameKey]))?.name,
+                  name != component, name.caseInsensitiveCompare(component) == .orderedSame else { continue }
+            result = result.deletingLastPathComponent().appendingPathComponent(name)
+        }
+        return result
+    }
+
     public static func nearestExistingFolder(_ url: URL) -> URL {
         var current = url
         while !isDirectory(current), current.path != "/" {

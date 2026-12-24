@@ -78,6 +78,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func update(folder: URL, isFavorite: Bool) {
+        let moved = folder.path != self.folder.path
         self.folder = folder
         segments.url = folder
         upButton.isEnabled = folder.path != "/"
@@ -85,6 +86,7 @@ final class PathBarView: NSView, NSTextFieldDelegate {
                              accessibilityDescription: isFavorite ? "取消收藏" : "收藏当前文件夹")
         star.contentTintColor = isFavorite ? .systemYellow : nil
         star.toolTip = isFavorite ? "取消收藏" : "收藏当前文件夹"
+        if moved { finish() }
     }
 
     var isMarkedActive: Bool {

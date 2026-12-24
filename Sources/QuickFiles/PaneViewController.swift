@@ -5,7 +5,9 @@ import QuickFilesCore
 final class PaneViewController: NSViewController {
     private struct Tab {
         var history: NavigationHistory
-        var selection: [String] = []
+        /// Names last selected in each folder, by path.
+        var selections: [String: [String]] = [:]
+        var selection: [String] { selections[history.current.path] ?? [] }
     }
 
     var onActivate: () -> Void = {}
@@ -144,6 +146,7 @@ final class PaneViewController: NSViewController {
         guard FileSystem.isDirectory(url) else {
             return OperationRunner.shared.showAlert("找不到这个文件夹。", url.path, in: view.window)
         }
+        if url.path == folder.path, names.isEmpty { return reload() }
         rememberSelection()
         tabs[activeTab].history.visit(url)
         AppDelegate.folders.noteVisit(url)
@@ -155,16 +158,20 @@ final class PaneViewController: NSViewController {
         navigate(to: folder.deletingLastPathComponent(), selecting: [folder.lastPathComponent])
     }
 
-    func goBack() { travel { $0.goBack() } }
-    func goForward() { travel { $0.goForward() } }
+    func goBack() { travel { $0.goBack(where: FileSystem.isDirectory) } }
+    func goForward() { travel { $0.goForward(where: FileSystem.isDirectory) } }
 
     private func travel(_ step: (inout NavigationHistory) -> Void) {
         let previous = folder
+        rememberSelection()
         step(&tabs[activeTab].history)
-        guard previous.path != folder.path else { return }
+        guard previous.path != folder.path else {
+            NSSound.beep()
+            return onChange()
+        }
         // Coming back to a parent selects the folder just left.
         let isParent = previous.deletingLastPathComponent().path == folder.path
-        folderChanged(selecting: isParent ? [previous.lastPathComponent] : [])
+        folderChanged(selecting: isParent ? [previous.lastPathComponent] : tabs[activeTab].selection)
     }
 
     func open(_ items: [FileItem], inNewTab: Bool) {
@@ -240,7 +247,8 @@ final class PaneViewController: NSViewController {
     }
 
     private func rememberSelection() {
-        tabs[activeTab].selection = list.selectedItems.map(\.name)
+        guard list.folder.path == folder.path else { return }
+        tabs[activeTab].selections[folder.path] = list.selectedItems.map(\.name)
     }
 
     // MARK: Loading
@@ -293,7 +301,7 @@ final class PaneViewController: NSViewController {
             followUp()
         case .failure(let error):
             if !FileSystem.isDirectory(folder) {
-                tabs[activeTab].history.visit(FileSystem.nearestExistingFolder(folder))
+                tabs[activeTab].history.replaceCurrent(with: FileSystem.nearestExistingFolder(folder))
                 return folderChanged(selecting: [])
             }
             let code = (error as? CocoaError)?.code
