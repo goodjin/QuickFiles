@@ -37,6 +37,22 @@ final class FewerStepsTests: XCTestCase {
         wait("the new name") { pane.selectedItems.map(\.name) == ["notes.md"] && !pane.list.isRenaming }
     }
 
+    func testNewFileKeepsExtensionTypedInFull() throws {
+        for text in ["report.md.txt", "r"] {
+            let name = "未命名.txt"
+            let pane = try pane(with: [name])
+            pane.reload(selecting: [root.appendingPathComponent(name)]) { $0.renameSelected(isNew: true) }
+            wait("the name being edited") { pane.list.isRenaming }
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            if text == "r" { editor.insertText("eport.md.txt", replacementRange: editor.selectedRange()) }
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            wait("the new name") { pane.selectedItems.map(\.name) == ["report.md.txt"] && !pane.list.isRenaming }
+            try FileManager.default.removeItem(at: root.appendingPathComponent("report.md.txt"))
+        }
+    }
+
     func testDropOnSidebarFolderMovesFilesIntoIt() throws {
         let file = root.appendingPathComponent("file.txt"), target = root.appendingPathComponent("target", isDirectory: true)
         try Data("x".utf8).write(to: file)

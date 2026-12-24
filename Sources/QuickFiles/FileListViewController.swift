@@ -36,6 +36,8 @@ final class FileListViewController: NSViewController {
     private var editingRow: Int?
     private var renameWasCancelled = false
     private var isNamingNew = false
+    /// The user typed the end of the name themselves, so an extension there is meant.
+    private var hasTypedExtension = false
     private var pendingItems: [FileItem]?
     private var lastTyped: TimeInterval = 0
     private var fittedWidth: CGFloat = 0
@@ -235,6 +237,7 @@ final class FileListViewController: NSViewController {
         editingRow = row
         renameWasCancelled = false
         isNamingNew = isNew
+        hasTypedExtension = false
         field.isEditable = true
         // Labels are created with this off, which leaves typing without undo.
         field.cell?.allowsUndo = true
@@ -287,6 +290,15 @@ extension FileListViewController: NSTextFieldDelegate {
         return true
     }
 
+    func controlTextDidChange(_ notification: Notification) {
+        guard isNamingNew, let row = editingRow, let field = notification.object as? NSTextField,
+              let editor = field.currentEditor() else { return }
+        let ext = "." + FileNaming.split(items[row].name, isFolder: items[row].isFolder).ext
+        // Typing before the suggested extension leaves the cursor in front of it.
+        let start = (field.stringValue as NSString).length - (ext as NSString).length
+        if !field.stringValue.hasSuffix(ext) || editor.selectedRange.location > start { hasTypedExtension = true }
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let row = editingRow, let field = notification.object as? NSTextField else { return }
         let isNew = isNamingNew
@@ -296,7 +308,7 @@ extension FileListViewController: NSTextFieldDelegate {
         let item = items[row]
         let typed = field.stringValue
         var name = typed == item.name ? typed : FileNaming.singleLine(typed)
-        if isNew, !item.isFolder { name = FileNaming.newFileName(name) }
+        if isNew, !item.isFolder, !hasTypedExtension { name = FileNaming.newFileName(name) }
         field.stringValue = item.name
         let newItems = pendingItems
         pendingItems = nil
