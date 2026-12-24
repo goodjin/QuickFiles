@@ -48,6 +48,10 @@ public struct DelimitedText: Equatable {
         let end = bytes.count
 
         while index < end {
+            if record.isEmpty, bytes[index] == newline || bytes[index] == carriageReturn {
+                index += 1
+                continue
+            }
             if records.count == maxRecords { return (records, true) }
             // One field per pass.
             if bytes[index] == quote {
@@ -81,7 +85,7 @@ public struct DelimitedText: Equatable {
             } else if index < end {
                 index += bytes[index] == carriageReturn && index + 1 < end && bytes[index + 1] == newline ? 2 : 1
             }
-            if record != [""] { records.append(record) }
+            records.append(record)
             record = []
         }
         return (records, false)

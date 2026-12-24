@@ -97,6 +97,9 @@ final class PreviewTests: FolderTestCase {
         XCTAssertEqual(DelimitedText("a\rb").rows, [["b"]])
         XCTAssertEqual(DelimitedText("a,b\n\"open, 1").rows, [["open, 1"]])
         XCTAssertEqual(DelimitedText("").columnCount, 0)
+        let blanks = DelimitedText("\"\"\r\na\r\n\r\n\"\"\r\n")
+        XCTAssertEqual(blanks.header, [""])
+        XCTAssertEqual(blanks.rows, [["a"], [""]])
     }
 
     func testCSVSeparatorIsGuessed() {
@@ -110,6 +113,7 @@ final class PreviewTests: FolderTestCase {
         XCTAssertEqual(cut.rows, [["1"], ["2"]])
         XCTAssertTrue(cut.isCut)
         XCTAssertFalse(DelimitedText("h\n1\n2", maxRows: 2).isCut)
+        XCTAssertFalse(DelimitedText("h\n1\n2\n\n", maxRows: 2).isCut)
         XCTAssertEqual(DelimitedText("h\n10\n2", isTruncated: true).rows, [["10"]])
     }
 
