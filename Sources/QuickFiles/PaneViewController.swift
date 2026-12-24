@@ -22,7 +22,7 @@ final class PaneViewController: NSViewController {
 
     private var tabs: [Tab]
     private var activeTab: Int
-    private var watcher: FolderWatcher?
+    private var watcher: FileWatcher?
     private var loadGeneration = 0
     private var observers: [NSObjectProtocol] = []
     private let queue = DispatchQueue(label: "QuickFiles.listing", qos: .userInitiated, attributes: .concurrent)
@@ -248,7 +248,7 @@ final class PaneViewController: NSViewController {
     // MARK: Loading
 
     private func folderChanged(selecting names: [String]) {
-        watcher = FolderWatcher(folder) { [weak self] in self?.reload() }
+        watcher = FileWatcher(folder) { [weak self] in self?.reload() }
         updateTabBar()
         updatePathBar()
         load(selection: names)
