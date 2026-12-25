@@ -79,17 +79,18 @@ final class FewerStepsTests: XCTestCase {
         AppDelegate.folders.addFavorite(target)
         defer { AppDelegate.folders.removeFavorite(target) }
         let sidebar = SidebarViewController()
-        let table = try XCTUnwrap((sidebar.view as? NSScrollView)?.documentView as? NSTableView)
+        let outline = try XCTUnwrap((sidebar.view as? NSScrollView)?.documentView as? NSOutlineView)
         let row = try XCTUnwrap(AppDelegate.folders.favorites.firstIndex { $0.path == target.path }) + 1
+        let item = try XCTUnwrap(outline.item(atRow: row))
         var dropped: (sources: [URL], target: URL, kind: TransferKind)?
         sidebar.onDrop = { dropped = ($0, $1, $2) }
 
         let drag = Drag(file)
         defer { drag.draggingPasteboard.releaseGlobally() }
-        XCTAssertEqual(sidebar.tableView(table, validateDrop: drag, proposedRow: row, proposedDropOperation: .above), [])
-        XCTAssertFalse(sidebar.tableView(table, acceptDrop: drag, row: row, dropOperation: .on))
-        XCTAssertEqual(sidebar.tableView(table, validateDrop: drag, proposedRow: row, proposedDropOperation: .on), .move)
-        XCTAssertTrue(sidebar.tableView(table, acceptDrop: drag, row: row, dropOperation: .on))
+        XCTAssertEqual(sidebar.outlineView(outline, validateDrop: drag, proposedItem: item, proposedChildIndex: 0), [])
+        XCTAssertFalse(sidebar.outlineView(outline, acceptDrop: drag, item: item, childIndex: NSOutlineViewDropOnItemIndex))
+        XCTAssertEqual(sidebar.outlineView(outline, validateDrop: drag, proposedItem: item, proposedChildIndex: NSOutlineViewDropOnItemIndex), .move)
+        XCTAssertTrue(sidebar.outlineView(outline, acceptDrop: drag, item: item, childIndex: NSOutlineViewDropOnItemIndex))
         wait("the drop") { dropped != nil }
         XCTAssertEqual(dropped?.sources.map(\.lastPathComponent), ["file.txt"])
         XCTAssertEqual(dropped?.target.path, target.path)
