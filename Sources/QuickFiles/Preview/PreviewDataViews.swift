@@ -11,7 +11,7 @@ final class PreviewTextView: NSScrollView {
         textView.isRichText = false
         textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         textView.textColor = .textColor
-        textView.textContainerInset = NSSize(width: 8, height: 10)
+        textView.textContainerInset = NSSize(width: 11, height: 8)
         textView.layoutManager?.allowsNonContiguousLayout = true
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
@@ -34,12 +34,27 @@ final class PreviewTextView: NSScrollView {
     func clear() { if !textView.string.isEmpty { textView.string = "" } }
 }
 
-private func detailLabel() -> NSTextField {
+/// One line of text in the middle of its row.
+private final class DetailCell: NSTableCellView {
     let label = NSTextField(labelWithString: "")
-    label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-    label.lineBreakMode = .byTruncatingTail
-    label.cell?.truncatesLastVisibleLine = true
-    return label
+
+    init() {
+        super.init(frame: .zero)
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.truncatesLastVisibleLine = true
+        label.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// One line of at most a few hundred characters, which is all a row can show.
@@ -79,10 +94,10 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        table.style = .fullWidth
-        table.rowHeight = 22
-        table.usesAlternatingRowBackgroundColors = true
-        table.gridStyleMask = .solidVerticalGridLineMask
+        table.style = .inset
+        table.rowHeight = 26
+        table.intercellSpacing = NSSize(width: 12, height: 0)
+        table.headerView = QuietHeaderView(frame: table.headerView?.frame ?? .zero)
         table.allowsMultipleSelection = true
         table.allowsColumnReordering = false
         table.columnAutoresizingStyle = .noColumnAutoresizing
@@ -104,8 +119,8 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
         table.tableColumns.forEach(table.removeTableColumn)
         for index in 0..<min(newContent.columnCount, FilePreview.maxTableColumns) {
             let column = NSTableColumn(identifier: .init("\(index)"))
+            column.headerCell = QuietHeaderCell()
             column.title = newContent.header.indices.contains(index) ? singleLine(newContent.header[index]) : ""
-            column.headerCell.font = .systemFont(ofSize: 11, weight: .semibold)
             column.minWidth = 40
             column.width = Self.width(of: index, in: newContent)
             table.addTableColumn(column)
@@ -130,7 +145,7 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
             guard row.indices.contains(column) else { return width }
             return max(width, (String(singleLine(row[column]).prefix(40)) as NSString).size(withAttributes: [.font: font]).width)
         }
-        return min(max(widest + 18, 52), 260)
+        return min(max(widest + 8, 44), 260)
     }
 
     private func copySelection() {
@@ -142,10 +157,10 @@ final class PreviewTableView: NSScrollView, NSTableViewDataSource, NSTableViewDe
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         guard let content, let column, let index = Int(column.identifier.rawValue) else { return nil }
-        let label = reuse("cell", in: tableView, detailLabel)
+        let cell = reuse("cell", in: tableView, DetailCell.init)
         let values = content.rows[row]
-        label.stringValue = values.indices.contains(index) ? singleLine(values[index]) : ""
-        return label
+        cell.label.stringValue = values.indices.contains(index) ? singleLine(values[index]) : ""
+        return cell
     }
 }
 
@@ -166,8 +181,8 @@ final class PreviewJSONView: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.headerView = nil
-        outline.style = .fullWidth
-        outline.rowHeight = 21
+        outline.style = .inset
+        outline.rowHeight = 24
         outline.indentationPerLevel = 14
         outline.dataSource = self
         outline.delegate = self
@@ -225,7 +240,7 @@ final class PreviewJSONView: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? JSONNode else { return nil }
-        let label = reuse("node", in: outlineView, detailLabel)
+        let cell = reuse("node", in: outlineView, DetailCell.init)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -237,8 +252,8 @@ final class PreviewJSONView: NSScrollView, NSOutlineViewDataSource, NSOutlineVie
         }
         line.append(NSAttributedString(string: singleLine(text), attributes: [.foregroundColor: color]))
         line.addAttributes([.font: font, .paragraphStyle: paragraph], range: NSRange(location: 0, length: line.length))
-        label.attributedStringValue = line
-        return label
+        cell.label.attributedStringValue = line
+        return cell
     }
 
     private func describe(_ value: JSONNode.Value) -> (text: String, color: NSColor) {

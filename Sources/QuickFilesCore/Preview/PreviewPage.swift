@@ -91,10 +91,10 @@ public enum PreviewPage {
         """
 
     private static let markdownStyle = """
-        :root { color-scheme: light dark; --line: #d8dce2; --soft: #f5f6f8; --quiet: #656d76; --link: #0a66d0 }
-        @media (prefers-color-scheme: dark) { :root { --line: #3b3f45; --soft: #2a2c30; --quiet: #9aa2ac; --link: #6cb0ff } }
-        body { margin: 0; font: 14px/1.65 -apple-system, "PingFang SC", sans-serif; overflow-wrap: break-word }
-        article { max-width: 760px; margin: 0 auto; padding: 18px 22px 40px }
+        :root { color-scheme: light dark; --line: #e3e3e5; --soft: rgb(0 0 0 / .05); --quiet: #6e6e73; --link: #0a66d0 }
+        @media (prefers-color-scheme: dark) { :root { --line: #44474a; --soft: rgb(255 255 255 / .07); --quiet: #a1a1a6; --link: #6cb0ff } }
+        body { margin: 0; font: 13px/1.65 -apple-system, "PingFang SC", sans-serif; overflow-wrap: break-word }
+        article { max-width: 760px; margin: 0 auto; padding: 10px 16px 40px }
         article > :first-child { margin-top: 0 }
         h1, h2, h3, h4, h5, h6 { line-height: 1.3; margin: 1.5em 0 .6em; font-weight: 600 }
         h1 { font-size: 1.75em } h2 { font-size: 1.4em } h3 { font-size: 1.17em } h4, h5, h6 { font-size: 1em }
@@ -104,7 +104,7 @@ public enum PreviewPage {
         li:has(> input[type=checkbox]) { list-style: none; margin-left: -1.4em }
         a { color: var(--link); text-decoration: none } a:hover { text-decoration: underline }
         code { font: .88em ui-monospace, Menlo, monospace; background: var(--soft); padding: .15em .35em; border-radius: 4px }
-        pre { background: var(--soft); padding: 12px 14px; border-radius: 6px; overflow-x: auto; line-height: 1.5 }
+        pre { background: var(--soft); padding: 12px 14px; border-radius: 8px; overflow-x: auto; line-height: 1.5 }
         pre code { background: none; padding: 0 }
         .front-matter { color: var(--quiet) }
         blockquote { margin-left: 0; padding-left: 14px; border-left: 3px solid var(--line); color: var(--quiet) }

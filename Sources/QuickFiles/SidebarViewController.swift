@@ -37,6 +37,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         view = scroll
 
@@ -107,11 +108,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         case .header(let title):
             let label = NSTextField(labelWithString: title)
             label.font = .systemFont(ofSize: 11, weight: .semibold)
-            label.textColor = .secondaryLabelColor
+            label.textColor = .tertiaryLabelColor
             return label
-        case .folder(let url, _):
-            let cell = IconCellView.make(in: tableView)
-            cell.imageView?.image = url.icon(size: 16)
+        case .folder(let url, let section):
+            let cell = IconCellView.make(in: tableView, iconSize: 18)
+            cell.imageView?.image = NSImage(systemSymbolName: section == .volume ? "internaldrive" : url.sidebarSymbol,
+                                            accessibilityDescription: nil)
+            cell.imageView?.symbolConfiguration = .init(pointSize: 14, weight: .regular)
+            cell.imageView?.contentTintColor = .controlAccentColor
             cell.textField?.stringValue = url.displayName
             cell.toolTip = url.path + (favoriteShortcut(row).map { "（\($0)）" } ?? "")
             return cell

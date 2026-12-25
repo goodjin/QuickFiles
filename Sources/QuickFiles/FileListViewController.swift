@@ -22,6 +22,7 @@ final class FileListViewController: NSViewController {
     private var dropTarget: URL?
 
     let table = FileTableView()
+    private let messageIcon = NSImageView()
     private let message = NSTextField(wrappingLabelWithString: "")
     private let settingsButton = NSButton(title: "打开隐私设置…", target: nil, action: nil)
 
@@ -43,20 +44,18 @@ final class FileListViewController: NSViewController {
     private var pendingItems: [FileItem]?
     private var lastTyped: TimeInterval = 0
     private var fittedWidth: CGFloat = 0
+    private let dateText = ModifiedDateText()
     private var clipboardObserver: NSObjectProtocol?
 
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter
-    }()
+    /// Narrower lists drop these columns one by one so that names stay readable and nothing is cut off.
+    private static let widthsNeeded: [String: CGFloat] = ["kind": 540, "size": 370, "modified": 290]
 
     override func loadView() {
         for (id, title, width, minimum) in [
-            ("name", "名称", 320, 120), ("modified", "修改日期", 122, 90), ("size", "大小", 70, 60), ("kind", "种类", 90, 60),
+            ("name", "名称", 320, 120), ("modified", "修改日期", 118, 90), ("size", "大小", 68, 60), ("kind", "种类", 120, 60),
         ] as [(String, String, CGFloat, CGFloat)] {
             let column = NSTableColumn(identifier: .init(id))
-            column.title = title
+            column.headerCell = QuietHeaderCell(textCell: title)
             column.width = width
             column.minWidth = minimum
             column.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: id == "name" || id == "kind")
@@ -64,11 +63,13 @@ final class FileListViewController: NSViewController {
             table.addTableColumn(column)
         }
         table.sortDescriptors = [NSSortDescriptor(key: sortOrder.key.rawValue, ascending: sortOrder.ascending)]
-        table.style = .fullWidth
-        table.rowHeight = 24
-        table.usesAlternatingRowBackgroundColors = true
+        table.style = .inset
+        table.rowHeight = 28
+        table.intercellSpacing = NSSize(width: 12, height: 0)
+        table.headerView = QuietHeaderView(frame: table.headerView?.frame ?? .zero)
+        updateSortIndicator()
         table.allowsMultipleSelection = true
-        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.columnAutoresizingStyle = .noColumnAutoresizing
         table.dataSource = self
         table.delegate = self
         table.target = self
@@ -89,8 +90,11 @@ final class FileListViewController: NSViewController {
         message.textColor = .secondaryLabelColor
         settingsButton.target = self
         settingsButton.action = #selector(openPrivacySettings)
-        let overlay = NSStackView(views: [message, settingsButton])
+        messageIcon.contentTintColor = .tertiaryLabelColor
+        messageIcon.symbolConfiguration = .init(pointSize: 34, weight: .light)
+        let overlay = NSStackView(views: [messageIcon, message, settingsButton])
         overlay.orientation = .vertical
+        overlay.spacing = 12
         let container = NSView()
         for child in [scroll, overlay] {
             child.translatesAutoresizingMaskIntoConstraints = false
@@ -123,9 +127,17 @@ final class FileListViewController: NSViewController {
         super.viewDidLayout()
         guard let width = table.enclosingScrollView?.contentSize.width, width != fittedWidth else { return }
         fittedWidth = width
-        let others = table.tableColumns.dropFirst().reduce(0) { $0 + $1.width }
-        let spacing = table.intercellSpacing.width * CGFloat(table.numberOfColumns)
-        table.tableColumns[0].width = max(table.tableColumns[0].minWidth, width - others - spacing)
+        for column in table.tableColumns {
+            column.isHidden = width < Self.widthsNeeded[column.identifier.rawValue, default: 0]
+        }
+        // Columns can be reordered, so the name is not always first.
+        guard let name = table.tableColumn(withIdentifier: .init("name")),
+              let first = table.tableColumns.firstIndex(where: { !$0.isHidden }) else { return }
+        let visible = table.tableColumns.filter { !$0.isHidden }
+        let others = visible.reduce(0) { $1 === name ? $0 : $0 + $1.width }
+        let spacing = table.intercellSpacing.width * CGFloat(visible.count)
+        let insets = (table.rect(ofColumn: first).minX) * 2
+        name.width = max(name.minWidth, width - others - spacing - insets)
     }
 
     // MARK: Content
@@ -167,7 +179,7 @@ final class FileListViewController: NSViewController {
         folder = newFolder
         isLoading = false
         items = order == sortOrder ? newItems : DirectoryLister.sorted(newItems, by: sortOrder)
-        showMessage(items.isEmpty ? "空文件夹" : nil)
+        showMessage(items.isEmpty ? "空文件夹" : nil, symbol: "folder")
         reload(selecting: names, scroll: selection != nil && offset == nil)
         if let offset { scrollOffset = offset }
         resumeRow = isSameFolder && table.selectedRow < 0 ? firstSelected : nil
@@ -184,15 +196,15 @@ final class FileListViewController: NSViewController {
             isLoading = true
             showMessage("正在读取…")
         case .access(.filesAndFolders):
-            showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 文件与文件夹”里打开 QuickFiles 的开关。")
+            showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 文件与文件夹”里打开 QuickFiles 的开关。", symbol: "lock")
             showSettingsButton(for: "Privacy_FilesAndFolders")
         case .access(.fullDiskAccess):
-            showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 完全磁盘访问权限”里打开 QuickFiles；列表里没有时，点“+”添加。")
+            showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 完全磁盘访问权限”里打开 QuickFiles；列表里没有时，点“+”添加。", symbol: "lock")
             showSettingsButton(for: "Privacy_AllFiles")
         case .access(.ownership):
-            showMessage("你的账户没有权限查看这个文件夹。")
+            showMessage("你的账户没有权限查看这个文件夹。", symbol: "lock")
         case .other(let text):
-            showMessage(text)
+            showMessage(text, symbol: "exclamationmark.triangle")
         }
     }
 
@@ -211,7 +223,9 @@ final class FileListViewController: NSViewController {
         table.reloadData(forRowIndexes: IndexSet(integersIn: range), columnIndexes: [0])
     }
 
-    private func showMessage(_ text: String?) {
+    private func showMessage(_ text: String?, symbol: String = "folder") {
+        messageIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        messageIcon.isHidden = text == nil
         message.stringValue = text ?? ""
         message.isHidden = text == nil
         settingsButton.isHidden = true
@@ -363,8 +377,8 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         guard let column, items.indices.contains(row) else { return nil }
         let item = items[row]
         if column.identifier.rawValue == "name" {
-            let cell = IconCellView.make(in: tableView)
-            cell.imageView?.image = item.url.icon(size: 16)
+            let cell = IconCellView.make(in: tableView, iconSize: 20)
+            cell.imageView?.image = item.url.icon(size: 20)
             cell.textField?.stringValue = item.name
             cell.textField?.isEditable = false
             cell.textField?.delegate = self
@@ -376,7 +390,7 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
         let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? NSTableCellView
             ?? makeDetailCell(identifier, alignment: column.identifier.rawValue == "size" ? .right : .left)
         switch column.identifier.rawValue {
-        case "modified": cell.textField?.stringValue = item.modified.map(Self.dateFormatter.string) ?? "—"
+        case "modified": cell.textField?.stringValue = item.modified.map(dateText.string) ?? "—"
         case "size": cell.textField?.stringValue = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
         default: cell.textField?.stringValue = item.kind
         }
@@ -433,12 +447,21 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
         guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key.flatMap(SortKey.init) else { return }
         sortOrder = SortOrder(key: key, ascending: descriptor.ascending)
+        updateSortIndicator()
         cancelRename()
         let names = Set(selectedItems.map(\.name))
         items = DirectoryLister.sorted(items, by: sortOrder)
         reload(selecting: names, scroll: false)
         resumeRow = nil
         onSort()
+    }
+
+    private func updateSortIndicator() {
+        for column in table.tableColumns {
+            let isSorted = column.identifier.rawValue == sortOrder.key.rawValue
+            (column.headerCell as? QuietHeaderCell)?.sortAscending = isSorted ? sortOrder.ascending : nil
+        }
+        table.headerView?.needsDisplay = true
     }
 
     // MARK: Drag and drop
