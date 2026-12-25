@@ -7,6 +7,8 @@ final class PreviewViewController: NSViewController {
     var onLeave: () -> Void = {}
     var onReveal: (URL) -> Void = { _ in }
 
+    private let well = FillView()
+    private let fileIcon = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let modeControl = NSSegmentedControl(labels: ["渲染", "源码"], trackingMode: .selectOne, target: nil, action: nil)
     private let notice = NSTextField(labelWithString: "")
@@ -55,21 +57,40 @@ final class PreviewViewController: NSViewController {
         modeControl.action = #selector(modeClicked)
         modeControl.toolTip = "切换渲染和源码（⌘U）"
         modeControl.setAccessibilityLabel("预览方式")
-        let header = NSStackView(views: [titleLabel, modeControl])
-        header.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 10)
-        header.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        fileIcon.imageScaling = .scaleProportionallyUpOrDown
+        let titleRow = NSStackView(views: [fileIcon, titleLabel, modeControl])
+        titleRow.spacing = 6
+        titleRow.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 6)
+        well.fill = Look.well
+        let header = NSView()
+        for child in [well, titleRow] {
+            child.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview(child)
+        }
+        // The same measurements as the path bar, so that both line up.
+        NSLayoutConstraint.activate([
+            header.heightAnchor.constraint(equalToConstant: 40),
+            fileIcon.widthAnchor.constraint(equalToConstant: 16),
+            fileIcon.heightAnchor.constraint(equalToConstant: 16),
+            well.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: Look.margin),
+            well.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -Look.margin),
+            well.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            well.heightAnchor.constraint(equalToConstant: Look.controlHeight),
+            titleRow.leadingAnchor.constraint(equalTo: well.leadingAnchor),
+            titleRow.trailingAnchor.constraint(equalTo: well.trailingAnchor),
+            titleRow.topAnchor.constraint(equalTo: well.topAnchor),
+            titleRow.bottomAnchor.constraint(equalTo: well.bottomAnchor),
+        ])
 
         notice.font = .systemFont(ofSize: 11)
         notice.textColor = .secondaryLabelColor
         notice.lineBreakMode = .byTruncatingTail
         notice.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         noticeBar.addArrangedSubview(notice)
-        noticeBar.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 10)
-        noticeBar.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        noticeBar.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        noticeBar.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
-        let line = NSBox()
-        line.boxType = .separator
-        let stack = NSStackView(views: [header, line, content, noticeBar])
+        let stack = NSStackView(views: [header, content, noticeBar])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.alignment = .leading
@@ -159,6 +180,9 @@ final class PreviewViewController: NSViewController {
     }
 
     private func display(_ preview: FilePreview, of item: FileItem?, keepsPosition: Bool = false) {
+        well.isHidden = item == nil
+        fileIcon.isHidden = item == nil
+        fileIcon.image = item.map { NSWorkspace.shared.icon(forFile: $0.url.path) }
         titleLabel.stringValue = item?.name ?? ""
         titleLabel.toolTip = item?.url.path
         modeControl.isHidden = !Self.canSwitchMode(item.map { [$0] } ?? [])

@@ -116,7 +116,7 @@ final class PreviewWebPaneTests: XCTestCase {
         pane.show(url, as: .html)
         try await wait("the message") { pane.message == PreviewWebPane.failure }
         _ = try page("a")
-        let button = try XCTUnwrap(pane.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first)
+        let button = try XCTUnwrap(pane.subviews.flatMap(\.subviews).flatMap(\.subviews).compactMap { $0 as? NSButton }.first)
         XCTAssertFalse(button.isHidden)
         button.performClick(nil)
         try await wait("the page") { pane.message == nil }

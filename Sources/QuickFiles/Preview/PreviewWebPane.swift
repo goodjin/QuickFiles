@@ -163,12 +163,7 @@ private final class PreviewCoverView: PreviewMessageView {
         button.target = self
         button.action = #selector(reload)
         button.isHidden = true
-        button.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(button)
-        NSLayoutConstraint.activate([
-            button.centerXAnchor.constraint(equalTo: centerXAnchor),
-            button.topAnchor.constraint(equalTo: centerYAnchor, constant: 18),
-        ])
+        stack.addArrangedSubview(button)
     }
 
     required init?(coder: NSCoder) { fatalError() }

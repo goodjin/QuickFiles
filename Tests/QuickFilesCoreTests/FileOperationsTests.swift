@@ -370,4 +370,91 @@ final class FileOperationsTests: FolderTestCase {
         XCTAssertEqual(message { operations.moveToTrash([locked]) }, lockedMessage)
         XCTAssertEqual(try names("a"), ["f.txt"])
     }
+
+    func testNewFolderTakesSelectionAndUndoesAsOneStep() throws {
+        let items = [try file("a.txt", "a"), try folder("b"), try folder("未命名文件夹")]
+        let made = try operations.createFolder(named: "未命名文件夹", containing: items, in: root)
+        XCTAssertEqual(made.results.map(\.lastPathComponent), ["未命名文件夹 2"])
+        XCTAssertEqual(try names("未命名文件夹 2"), ["a.txt", "b", "未命名文件夹"])
+
+        let undone = operations.revert(made.changes)
+        XCTAssertTrue(undone.failures.isEmpty)
+        XCTAssertEqual(try names("").filter { !$0.hasPrefix(".") }, ["a.txt", "b", "未命名文件夹"])
+
+        XCTAssertTrue(operations.revert(undone.changes).failures.isEmpty)
+        XCTAssertEqual(try names("未命名文件夹 2"), ["a.txt", "b", "未命名文件夹"])
+    }
+
+    func testNewFolderIsNotLeftEmptyWhenNothingCouldBeMoved() throws {
+        let made = try operations.createFolder(named: "新", containing: [root.appendingPathComponent("gone")], in: root)
+        XCTAssertEqual(made.failures.count, 1)
+        XCTAssertTrue(made.changes.isEmpty)
+        XCTAssertFalse(FileSystem.exists(root.appendingPathComponent("新")))
+    }
+
+    func testNewFileNameKeepsTypedExtension() {
+        for (typed, name) in [
+            "notes.md.txt": "notes.md", "main.rs.txt": "main.rs", "data.json.txt": "data.json", "notes.txt": "notes.txt",
+            "v1.2.txt": "v1.2.txt", "2024.计划.txt": "2024.计划.txt", "notes.md": "notes.md", "Makefile": "Makefile",
+        ] {
+            XCTAssertEqual(FileNaming.newFileName(typed), name)
+        }
+    }
+
+    func testUndoKeepsNewFolderWhileAFileCannotGoBack() throws {
+        let items = [try file("a.txt", "a"), try file("b.txt", "b")]
+        let made = try operations.createFolder(named: "新", containing: items, in: root)
+        try file("a.txt", "other")
+
+        let undone = operations.revert(made.changes)
+        XCTAssertEqual(undone.failures.count, 1)
+        XCTAssertEqual(try names("新"), ["a.txt"])
+        XCTAssertEqual(text("a.txt"), "other")
+        XCTAssertEqual(text("b.txt"), "b")
+
+        // Once the name is free, undoing again finishes the job.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("a.txt"))
+        XCTAssertTrue(operations.revert(undone.blocked).failures.isEmpty)
+        XCTAssertEqual(text("a.txt"), "a")
+        XCTAssertFalse(FileSystem.exists(root.appendingPathComponent("新")))
+    }
+
+    func testRedoDoesNotFillAnotherFolderWithTheSameName() throws {
+        let made = try operations.createFolder(named: "新", containing: [try file("a.txt", "a")], in: root)
+        let undone = operations.revert(made.changes)
+        let other = try folder("新")
+
+        let redone = operations.revert(undone.changes)
+        XCTAssertEqual(redone.failures.count, 1)
+        XCTAssertTrue(redone.changes.isEmpty)
+        XCTAssertEqual(try names("新"), [])
+        XCTAssertEqual(text("a.txt"), "a")
+
+        try FileManager.default.removeItem(at: other)
+        XCTAssertTrue(operations.revert(redone.blocked).failures.isEmpty)
+        XCTAssertEqual(try names("新"), ["a.txt"])
+    }
+
+    func testRedoWithoutTheTrashedFolderLeavesFilesAlone() throws {
+        let made = try operations.createFolder(named: "新", containing: [try file("a.txt", "a")], in: root)
+        let undone = operations.revert(made.changes)
+        try FileCopier.remove(trashFolder)
+        try folder(".trash")
+        try folder("新")
+
+        let redone = operations.revert(undone.changes)
+        XCTAssertEqual(redone.failures.count, 1)
+        XCTAssertTrue(redone.blocked.isEmpty)
+        XCTAssertEqual(try names("新"), [])
+        XCTAssertEqual(text("a.txt"), "a")
+    }
+
+    func testCancelledNewFolderLeavesSelectionInPlace() throws {
+        let items = [try file("a.txt"), try file("b.txt")], flag = CancellationFlag()
+        flag.cancel()
+        let made = try operations.createFolder(named: "新", containing: items, in: root, cancellation: flag)
+        XCTAssertTrue(made.changes.isEmpty)
+        XCTAssertTrue(items.allSatisfy(FileSystem.exists))
+        XCTAssertFalse(FileSystem.exists(root.appendingPathComponent("新")))
+    }
 }
