@@ -2,8 +2,12 @@ import QuickFilesCore
 import WebKit
 
 /// Renders HTML, Markdown and SVG without running scripts or using the network.
-final class PreviewWebView: WKWebView, WKNavigationDelegate {
+class PreviewWebView: WKWebView, WKNavigationDelegate {
     var onReveal: (URL) -> Void = { _ in }
+    /// Called once a page from `show` has loaded and is on screen.
+    var onShow: () -> Void = {}
+    /// Called when a page cannot be loaded, or its process has quit.
+    var onFail: () -> Void = {}
 
     init() {
         let configuration = WKWebViewConfiguration()
@@ -29,12 +33,16 @@ final class PreviewWebView: WKWebView, WKNavigationDelegate {
     private var page: URL?
     /// Nothing is loaded before the network is blocked.
     private var isGuarded = false
+    private var navigation: WKNavigation?
+    private var hasFinished = false
+    var isLoaded: Bool { hasFinished }
 
     func show(_ file: URL, as format: PreviewFormat) {
         let address = PreviewPage.address(of: file, as: format)
+        hasFinished = false
         // Reloading keeps the scroll position.
         if page == address, url?.withoutFragment == address.withoutFragment {
-            reload()
+            navigation = reload()
             return
         }
         page = address
@@ -44,7 +52,31 @@ final class PreviewWebView: WKWebView, WKNavigationDelegate {
     }
 
     private func load(_ address: URL) {
-        load(URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData))
+        navigation = load(URLRequest(url: address, cachePolicy: .reloadIgnoringLocalCacheData))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let navigation, navigation === self.navigation else { return }
+        hasFinished = true
+        // A loaded page is drawn a little later; a snapshot waits for that.
+        let corner = WKSnapshotConfiguration()
+        corner.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        takeSnapshot(with: corner) { [weak self] _, _ in
+            guard let self, navigation === self.navigation else { return }
+            self.onShow()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(navigation) }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        failed(navigation)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onFail() }
+
+    private func failed(_ navigation: WKNavigation?) {
+        if let navigation, navigation === self.navigation { onFail() }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

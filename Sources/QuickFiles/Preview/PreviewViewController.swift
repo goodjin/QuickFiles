@@ -19,9 +19,10 @@ final class PreviewViewController: NSViewController {
     private lazy var textView = PreviewTextView()
     private lazy var tableView = PreviewTableView()
     private lazy var jsonView = PreviewJSONView()
-    private lazy var webView: PreviewWebView = {
-        let view = PreviewWebView()
+    private lazy var webPane: PreviewWebPane = {
+        let view = PreviewWebPane()
         view.onReveal = { [weak self] in self?.onReveal($0) }
+        view.onLoseFocus = { [weak self] in self?.onLeave() }
         return view
     }()
     private var systemView: QLPreviewView?
@@ -191,7 +192,7 @@ final class PreviewViewController: NSViewController {
 
         switch preview.content {
         case .message(let text):
-            message.show(text)
+            message.text = text
             place(message)
         case .text(let text):
             textView.show(text, keepsPosition: keepsPosition)
@@ -204,8 +205,8 @@ final class PreviewViewController: NSViewController {
             place(jsonView)
         case .web(let format):
             guard let item else { return }
-            webView.show(item.url, as: format)
-            place(webView)
+            webPane.show(item.url, as: format)
+            place(webPane)
         case .quickLook:
             guard let item, let view = systemView ?? QLPreviewView(frame: .zero, style: .compact) else { return }
             systemView = view
@@ -224,6 +225,7 @@ final class PreviewViewController: NSViewController {
             if newView !== textView { textView.clear() }
             if newView !== tableView { tableView.clear() }
             if newView !== jsonView { jsonView.clear() }
+            if newView !== webPane { webPane.clear() }
             newView.frame = content.bounds
             newView.autoresizingMask = [.width, .height]
             content.addSubview(newView)
@@ -236,36 +238,5 @@ final class PreviewViewController: NSViewController {
         cancelLoad()
         systemView?.close()
         systemView = nil
-    }
-}
-
-private final class PreviewMessageView: NSView {
-    private let icon = NSImageView()
-    private let label = NSTextField(wrappingLabelWithString: "")
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        label.alignment = .center
-        label.textColor = .secondaryLabelColor
-        icon.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
-        icon.contentTintColor = .tertiaryLabelColor
-        icon.symbolConfiguration = .init(pointSize: 34, weight: .light)
-        let stack = NSStackView(views: [icon, label])
-        stack.orientation = .vertical
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -40),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func show(_ text: String) {
-        label.stringValue = text
-        icon.isHidden = text.isEmpty
     }
 }
