@@ -17,7 +17,7 @@ final class FileListViewController: NSViewController {
     /// `next` is the file to rename after this one, when Tab was pressed.
     var onRename: (FileItem, String, _ next: FileItem?) -> Void = { _, _, _ in }
     var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
-    /// False while the list still shows the folder just left.
+    /// False while the list is waiting for its folder's contents.
     var acceptsDrops: () -> Bool = { true }
     private var dropTarget: URL?
 
@@ -36,6 +36,7 @@ final class FileListViewController: NSViewController {
     var sortOrder = SortOrder()
     /// Where the arrow keys carry on after the selected files have been moved away.
     private var resumeRow: Int?
+    private var loadingMessage: Timer?
     private var privacyPane = ""
     private var editingRow: Int?
     private var renameWasCancelled = false
@@ -198,12 +199,16 @@ final class FileListViewController: NSViewController {
         cancelRename()
         folder = newFolder
         items = []
-        isLoading = false
+        if case .loading = problem { isLoading = true } else { isLoading = false }
+        resumeRow = nil
         reload(selecting: [], scroll: false)
         switch problem {
         case .loading:
-            isLoading = true
-            showMessage("正在读取…")
+            showMessage(nil)
+            // Most folders are read before a message could be noticed; it would only flash.
+            loadingMessage = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in
+                self?.showMessage("正在读取…")
+            }
         case .access(.filesAndFolders):
             showMessage("没有权限查看这个文件夹。\n请在“隐私与安全性 → 文件与文件夹”里打开 QuickFiles 的开关。", symbol: "lock")
             showSettingsButton(for: "Privacy_FilesAndFolders")
@@ -233,6 +238,7 @@ final class FileListViewController: NSViewController {
     }
 
     private func showMessage(_ text: String?, symbol: String = "folder") {
+        loadingMessage?.invalidate()
         messageIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         messageIcon.isHidden = text == nil
         message.stringValue = text ?? ""
@@ -364,7 +370,9 @@ extension FileListViewController: NSTextFieldDelegate {
         let isChanged = !renameWasCancelled && !name.isEmpty && name != item.name
         if isChanged { onRename(item, name, next) }
         if let newItems {
-            DispatchQueue.main.async { [self] in
+            DispatchQueue.main.async { [self, renamedIn = folder] in
+                // Another folder may have been opened since.
+                guard folder.path == renamedIn.path, !isLoading else { return }
                 // The sort order may have changed while the name was being edited.
                 show(DirectoryLister.sorted(newItems, by: sortOrder), sortedBy: sortOrder, in: folder, selection: nil)
             }
