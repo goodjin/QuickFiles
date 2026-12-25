@@ -37,7 +37,7 @@ final class FileCellTests: XCTestCase {
 
     func testRenameSendsTheNewNameAndRemovesTheField() throws {
         var renamed: [String] = []
-        list.onRename = { renamed.append("\($0.name) -> \($1)") }
+        list.onRename = { item, name, _ in renamed.append("\(item.name) -> \(name)") }
         list.renameSelected()
         let field = try XCTUnwrap(try cell("name", 0).subviews.first as? NSTextField)
         let editor = try XCTUnwrap(field.currentEditor())
