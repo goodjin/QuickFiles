@@ -39,6 +39,20 @@ final class LargeFolderTests: FolderTestCase {
         XCTAssertThrowsError(try DirectoryLister.items(in: root.appendingPathComponent("missing"), showHidden: true))
     }
 
+    func testOnlyFilesThatLookAlikeShareAnIcon() throws {
+        for name in ["a/1.txt", "a/2.txt", "a/3.pdf", "a/custom.txt"] { try file(name) }
+        try folder("a/sub"); try folder("a/Tool.app")
+        var finderInfo = [UInt8](repeating: 0, count: 32)
+        finderInfo[8] = 0x04 // has a custom icon
+        XCTAssertEqual(setxattr(root.appendingPathComponent("a/custom.txt").path, "com.apple.FinderInfo", finderInfo, 32, 0, 0), 0)
+        let items = try DirectoryLister.items(in: root.appendingPathComponent("a"), showHidden: false)
+        let groups = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.iconGroup) })
+        XCTAssertNotNil(groups["1.txt"]!)
+        XCTAssertEqual(groups["1.txt"]!, groups["2.txt"]!)
+        XCTAssertNotEqual(groups["1.txt"]!, groups["3.pdf"]!)
+        for name in ["custom.txt", "sub", "Tool.app"] { XCTAssertNil(groups[name]!, name) }
+    }
+
     func testSortingManyItemsMatchesStandardOrder() {
         let stems = ["file", "File", "文件", "重庆", "é", "e", "ａ", "a b", "a-b", "_x", "ß", "😀", ""]
         let kinds = ["文本", "PDF", "image"]
@@ -48,7 +62,7 @@ final class LargeFolderTests: FolderTestCase {
             let modified: Date? = i % 9 == 0 ? nil : Date(timeIntervalSince1970: Double(i % 40))
             return FileItem(
                 folder: root, name: name, isFolder: isFolder, isHidden: false,
-                size: isFolder ? nil : Int64(i % 50), modified: modified, kind: kinds[i % 3]
+                size: isFolder ? nil : Int64(i % 50), modified: modified, kind: kinds[i % 3], iconGroup: nil
             )
         }
         func compare(_ a: FileItem, _ b: FileItem, _ key: SortKey) -> ComparisonResult {
