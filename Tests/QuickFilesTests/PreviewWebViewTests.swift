@@ -40,7 +40,15 @@ final class PreviewWebViewTests: XCTestCase {
 
     private func settle(_ view: WKWebView) async throws {
         try await Task.sleep(nanoseconds: 300_000_000)
-        while view.isLoading { try await Task.sleep(nanoseconds: 50_000_000) }
+        let deadline = Date(timeIntervalSinceNow: 30)
+        while view.isLoading {
+            guard Date() < deadline else {
+                // XCTest does not reliably name a thrown error, so the failure is recorded here.
+                XCTFail("\(view.url?.lastPathComponent ?? "The page") was still loading after 30 seconds")
+                throw CancellationError()
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         // Leaves time for refreshes, timers and speculative connections.
         try await Task.sleep(nanoseconds: 2_000_000_000)
     }
