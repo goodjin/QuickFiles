@@ -61,6 +61,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.minSize = NSSize(width: 640, height: 360)
 
+        sidebar.showHidden = UserDefaults.standard.bool(forKey: "showHidden")
         sidebar.onOpen = { [weak self] url, inNewTab in
             guard let pane = self?.activePane else { return }
             inNewTab ? pane.openTab(url) : pane.navigate(to: url)
@@ -70,11 +71,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self.window) { [weak self] result in
                 self?.activePane.reload(selecting: result.results)
+                self?.sidebar.refreshExpanded()
             }
         }
+        sidebar.onNewFolder = { [weak self] folder in self?.createFolderInSidebar(folder) }
+        sidebar.onTrash = { [weak self] folder in self?.trashFromSidebar(folder) }
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 180
-        sidebarItem.maximumThickness = 320
+        sidebarItem.maximumThickness = 420
         split.addSplitViewItem(sidebarItem)
         paneSplit.splitView.isVertical = true
         split.addSplitViewItem(NSSplitViewItem(viewController: paneSplit))
@@ -221,10 +225,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
                         _ make: @escaping (FileOperations, String, URL, CancellationFlag) throws -> OperationResult) {
         let pane = activePane!, folder = pane.folder
         pane.focusList()
-        OperationRunner.shared.perform(title, status: "正在\(title)…", in: window, work: { try make($0, name, folder, $1) }) { result in
+        OperationRunner.shared.perform(title, status: "正在\(title)…", in: window, work: { try make($0, name, folder, $1) }) { [weak self] result in
+            self?.sidebar.refreshExpanded()
             guard !result.results.isEmpty, pane.folder.path == folder.path else { return }
             // A failure is about to be reported, which would interrupt the typing.
             pane.reload(selecting: result.results, then: result.failures.isEmpty ? { $0.renameSelected(isNew: true) } : nil)
+        }
+    }
+
+    private func createFolderInSidebar(_ folder: URL) {
+        let pane = activePane!
+        if pane.folder.path != folder.path { pane.navigate(to: folder) }
+        pane.focusList()
+        OperationRunner.shared.perform("新建文件夹", status: "正在新建文件夹…", in: window, work: { operations, _ in
+            try operations.createFolder(named: "未命名文件夹", in: folder)
+        }) { [weak self] result in
+            self?.sidebar.expand(folder)
+            guard !result.results.isEmpty, pane.folder.path == folder.path else { return }
+            pane.reload(selecting: result.results, then: result.failures.isEmpty ? { $0.renameSelected(isNew: true) } : nil)
+        }
+    }
+
+    private func trashFromSidebar(_ folder: URL) {
+        OperationRunner.shared.perform("删除“\(folder.displayName)”", status: "正在移到废纸篓…", in: window, work: { operations, _ in
+            operations.moveToTrash([folder])
+        }) { [weak self] _ in
+            self?.panes.forEach { $0.reload() }
+            self?.sidebar.refreshExpanded()
         }
     }
 
@@ -237,7 +264,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         let title = items.count == 1 ? "删除“\(items[0].name)”" : "删除 \(items.count) 项"
         OperationRunner.shared.perform(title, status: "正在移到废纸篓…", in: window, work: { operations, _ in
             operations.moveToTrash(items.map(\.url))
-        }, completion: { _ in pane.reload() })
+        }, completion: { [weak self] _ in
+            pane.reload()
+            self?.sidebar.refreshExpanded()
+        })
     }
 
     @objc func duplicateSelection(_ sender: Any?) { transfer(selection.map(\.url), to: activePane, .copy) }
@@ -251,7 +281,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     private func send(_ kind: TransferKind, to folder: URL?) {
         let sources = selection.map(\.url), pane = activePane!
         let transfer = { [weak self] (target: URL) in
-            OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self?.window) { pane.reload(selecting: $0.results) }
+            OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self?.window) { [weak self] result in
+                pane.reload(selecting: result.results)
+                self?.sidebar.refreshExpanded()
+            }
         }
         if let folder { return transfer(folder) }
         guard let window else { return }
@@ -270,8 +303,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     private func transfer(_ sources: [URL], to pane: PaneViewController, _ kind: TransferKind,
                           completion: @escaping (OperationResult) -> Void = { _ in }) {
-        OperationRunner.shared.transfer(sources, into: pane.folder, kind: kind, in: window) { result in
+        OperationRunner.shared.transfer(sources, into: pane.folder, kind: kind, in: window) { [weak self] result in
             pane.reload(selecting: result.results)
+            self?.sidebar.refreshExpanded()
             completion(result)
         }
     }
@@ -314,7 +348,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func cancelFileOperation(_ sender: Any?) { OperationRunner.shared.cancel() }
 
-    private func showResult(_ result: OperationResult) { panes.forEach { $0.reload(selecting: result.results) } }
+    private func showResult(_ result: OperationResult) {
+        panes.forEach { $0.reload(selecting: result.results) }
+        sidebar.refreshExpanded()
+    }
 
     // MARK: Going places
 
@@ -371,12 +408,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func focusOtherPane(_ sender: Any?) { otherPane?.focusList() }
-    @objc func refresh(_ sender: Any?) { activePane.reload() }
+    @objc func refresh(_ sender: Any?) {
+        activePane.reload()
+        sidebar.refreshExpanded()
+    }
 
     @objc func toggleHiddenFiles(_ sender: Any?) {
         let show = !activePane.showHidden
         UserDefaults.standard.set(show, forKey: "showHidden")
         panes.forEach { $0.showHidden = show }
+        sidebar.showHidden = show
     }
 
     // MARK: Preview pane
