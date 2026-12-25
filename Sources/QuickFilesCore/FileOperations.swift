@@ -15,6 +15,17 @@ public enum FileChange: Equatable {
     }
 }
 
+private extension FileChange {
+    func movedItem(into folder: URL) -> Bool {
+        if case .moved(_, let to) = self { return to.isInside(folder) }
+        return false
+    }
+}
+
+private extension URL {
+    func isInside(_ folder: URL) -> Bool { path.hasPrefix(folder.path + "/") }
+}
+
 public enum ConflictPolicy {
     case replace, keepBoth, skip
 }
@@ -137,6 +148,22 @@ public final class FileOperations {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
         }
         return .single(.created(url), result: url)
+    }
+
+    /// Puts `items` into a new folder beside them. No folder is left behind when none of them can be moved.
+    public func createFolder(
+        named name: String, containing items: [URL], in folder: URL, cancellation: CancellationFlag = CancellationFlag()
+    ) throws -> OperationResult {
+        var result = try createFolder(named: name, in: folder)
+        guard let created = result.results.first else { return result }
+        let moves = transfer(items, into: created, kind: .move, policy: .keepBoth, confirmed: [], cancellation: cancellation)
+        result.changes += moves.changes
+        result.failures = moves.failures
+        if moves.changes.isEmpty, rmdir(created.path) == 0 {
+            result.changes = []
+            result.results = []
+        }
+        return result
     }
 
     public func createFile(named name: String, in folder: URL) throws -> OperationResult {
@@ -347,6 +374,8 @@ public final class FileOperations {
         progress: @escaping Progress = { _, _, _, _ in }
     ) -> OperationResult {
         var result = OperationResult()
+        /// Folders that could not be brought back, and whether another try may help.
+        var unrestored: [(folder: URL, canRetry: Bool)] = []
         for (index, change) in changes.reversed().enumerated() {
             let name = change.primaryURL.lastPathComponent
             progress(index, changes.count, name, 0)
@@ -354,6 +383,12 @@ public final class FileOperations {
             do {
                 if cancellation.isCancelled { throw FileOperationError.cancelled }
                 switch change {
+                case .created(let url) where result.blocked.contains(where: { $0.movedItem(into: url) }):
+                    // Something that belongs elsewhere is still inside, and would go to the Trash too.
+                    result.blocked.insert(change, at: 0)
+                case .moved(let from, _) where unrestored.contains(where: { from.isInside($0.folder) }):
+                    // Any folder there now is a different one.
+                    if unrestored.contains(where: { from.isInside($0.folder) && $0.canRetry }) { result.blocked.insert(change, at: 0) }
                 case .created(let url):
                     try requireDisk(of: url, disks)
                     if FileSystem.isMissing(url) { throw FileOperationError.missing }
@@ -373,11 +408,14 @@ public final class FileOperations {
                 result.failures.append(FileFailure(
                     url: change.primaryURL, message: FileOperationError.originalNotDeleted.localizedDescription))
             } catch {
+                let canRetry: Bool
                 switch error {
                 // Trying again cannot help, and would keep older changes from being undone.
-                case FileOperationError.missing, FileOperationError.folderMissing: break
-                default: result.blocked.insert(change, at: 0)
+                case FileOperationError.missing, FileOperationError.folderMissing: canRetry = false
+                default: canRetry = true
                 }
+                if canRetry { result.blocked.insert(change, at: 0) }
+                if case .trashed(let original, _) = change { unrestored.append((original, canRetry)) }
                 result.failures.append(FileFailure(url: change.primaryURL, message: error.localizedDescription))
             }
         }

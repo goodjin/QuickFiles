@@ -19,7 +19,7 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
         table.addTableColumn(NSTableColumn(identifier: .init("folder")))
         table.headerView = nil
-        table.rowHeight = 26
+        table.rowHeight = 28
         table.style = .inset
         table.backgroundColor = .clear
         table.refusesFirstResponder = true
@@ -36,7 +36,7 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         background.material = .menu
         background.state = .active
         background.wantsLayer = true
-        background.layer?.cornerRadius = 8
+        background.layer?.cornerRadius = 10
         background.layer?.masksToBounds = true
         scroll.autoresizingMask = [.width, .height]
         background.addSubview(scroll)
@@ -50,13 +50,13 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
         panel.isReleasedWhenClosed = false
     }
 
-    func show(_ urls: [URL], below view: NSView) {
+    func show(_ urls: [URL], below view: NSView, selectsFirst: Bool = true) {
         self.urls = urls
         wasNavigated = false
         table.reloadData()
         guard let window = view.window else { return }
         emptyLabel.isHidden = !urls.isEmpty
-        if !urls.isEmpty {
+        if !urls.isEmpty, selectsFirst {
             table.selectRowIndexes([0], byExtendingSelection: false)
             table.scrollRowToVisible(0)
         }
@@ -78,7 +78,8 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func moveSelection(by offset: Int) {
         guard !urls.isEmpty else { return }
         wasNavigated = true
-        let row = (table.selectedRow + offset + urls.count) % urls.count
+        let current = table.selectedRow < 0 && offset < 0 ? 0 : table.selectedRow
+        let row = (current + offset + urls.count) % urls.count
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
@@ -108,16 +109,16 @@ final class SuggestionPanel: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
 /// An icon followed by one line of text.
 final class IconCellView: NSTableCellView {
-    static func make(in table: NSTableView) -> IconCellView {
-        let identifier = NSUserInterfaceItemIdentifier("icon")
+    static func make(in table: NSTableView, iconSize: CGFloat = 16) -> IconCellView {
+        let identifier = NSUserInterfaceItemIdentifier("icon-\(Int(iconSize))")
         if let cell = table.makeView(withIdentifier: identifier, owner: nil) as? IconCellView { return cell }
-        let cell = IconCellView()
+        let cell = IconCellView(iconSize: iconSize)
         cell.identifier = identifier
         return cell
     }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    init(iconSize: CGFloat) {
+        super.init(frame: .zero)
         let icon = NSImageView(), label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingMiddle
         label.cell?.truncatesLastVisibleLine = true
@@ -129,9 +130,9 @@ final class IconCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
-            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            icon.widthAnchor.constraint(equalToConstant: iconSize),
+            icon.heightAnchor.constraint(equalToConstant: iconSize),
+            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7),
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
