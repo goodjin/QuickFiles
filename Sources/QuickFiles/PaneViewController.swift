@@ -60,9 +60,10 @@ final class PaneViewController: NSViewController {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let status = NSStackView(views: [statusLabel, cancelButton])
-        status.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        status.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let status = NSStackView()
+        status.setViews([statusLabel, cancelButton], in: .center)
+        status.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        status.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
         addChild(list)
         let stack = NSStackView(views: [tabBar, pathBar, list.view, status])
@@ -124,12 +125,20 @@ final class PaneViewController: NSViewController {
             self?.updateStatus()
             self?.onSelectionChange()
         }
-        list.onRename = { [weak self] item, name in
+        list.onRename = { [weak self] item, name, next in
             guard let self else { return }
             let rename = {
-                OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: {
-                    try $0.rename(item.url, to: name)
-                }, completion: { [weak self] in self?.reload(selecting: $0.results) })
+                OperationRunner.shared.perform("重命名“\(item.name)”", status: "正在重命名…", in: self.view.window, work: { operations, _ in
+                    try operations.rename(item.url, to: name)
+                }, completion: { [weak self] result in
+                    guard let self else { return }
+                    let isStillHere = self.folder.path == item.url.deletingLastPathComponent().path
+                    if let next, isStillHere, !result.results.isEmpty {
+                        self.reload(selecting: [next.url]) { $0.renameSelected() }
+                    } else {
+                        self.reload(selecting: result.results)
+                    }
+                })
             }
             let willVanish = name.hasPrefix(".") && !item.isHidden && !self.showHidden && (try? FileNaming.validate(name)) != nil
             willVanish ? OperationRunner.shared.confirmHiding(name, in: self.view.window, then: rename) : rename()
@@ -289,11 +298,11 @@ final class PaneViewController: NSViewController {
     func reload() { load(selection: nil) }
 
     /// Refreshes the list and selects those of `urls` that are in this folder.
-    func reload(selecting urls: [URL], thenRename: Bool = false) {
+    func reload(selecting urls: [URL], then followUp: ((FileListViewController) -> Void)? = nil) {
         let names = urls.filter { FileSystem.isSameItem($0.deletingLastPathComponent(), folder) || $0.deletingLastPathComponent().path == folder.path }
             .map(\.lastPathComponent)
         load(selection: names.isEmpty ? nil : names) { [weak self] in
-            if thenRename { self?.list.renameSelected() }
+            if let self { followUp?(self.list) }
         }
     }
 
@@ -411,7 +420,7 @@ final class PaneViewController: NSViewController {
         }
         guard !list.isLoading else { return statusLabel.stringValue = "" }
         let selected = list.selectedItems
-        var parts = [selected.isEmpty ? "\(list.items.count) 项" : "已选择 \(selected.count) 项，共 \(list.items.count) 项"]
+        var parts = [selected.isEmpty ? "\(list.items.count) 项" : "已选择 \(selected.count) 项  ·  共 \(list.items.count) 项"]
         let sizes = selected.compactMap(\.size)
         if !sizes.isEmpty {
             parts.append(ByteCountFormatter.string(fromByteCount: sizes.reduce(0, +), countStyle: .file))
@@ -420,7 +429,7 @@ final class PaneViewController: NSViewController {
            let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity {
             parts.append("可用空间 \(ByteCountFormatter.string(fromByteCount: Int64(free), countStyle: .file))")
         }
-        statusLabel.stringValue = parts.joined(separator: "，")
+        statusLabel.stringValue = parts.joined(separator: "  ·  ")
     }
 
     @objc private func cancelFileOperation() { OperationRunner.shared.cancel() }
