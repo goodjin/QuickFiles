@@ -19,7 +19,7 @@ final class FileCell: NSTableCellView {
     private(set) var text = ""
     private var icon: NSImage?
     private var line: CTLine?
-    private var editor: NSTextField?
+    private(set) var editor: NSTextField?
 
     static func make(in table: NSTableView, column: NSTableColumn) -> FileCell {
         if let cell = table.makeView(withIdentifier: column.identifier, owner: nil) as? FileCell { return cell }
@@ -56,10 +56,10 @@ final class FileCell: NSTableCellView {
 
     // MARK: Drawing
 
-    private var iconFrame: NSRect { NSRect(x: 2, y: ((bounds.height - 16) / 2).rounded(), width: 16, height: 16) }
+    private var iconFrame: NSRect { NSRect(x: 2, y: ((bounds.height - 20) / 2).rounded(), width: 20, height: 20) }
 
     private var textFrame: NSRect {
-        let left: CGFloat = isName ? 24 : 2
+        let left: CGFloat = isName ? 29 : 2
         return NSRect(x: left, y: 0, width: max(0, bounds.width - left - 2), height: bounds.height)
     }
 
@@ -131,7 +131,7 @@ final class FileCell: NSTableCellView {
         // Labels are created with this off, which leaves typing without undo.
         field.cell?.allowsUndo = true
         let height = field.intrinsicContentSize.height
-        field.frame = NSRect(x: 22, y: ((bounds.height - height) / 2).rounded(), width: max(0, bounds.width - 22), height: height)
+        field.frame = NSRect(x: 27, y: ((bounds.height - height) / 2).rounded(), width: max(0, bounds.width - 27), height: height)
         field.autoresizingMask = [.width]
         addSubview(field)
         editor = field

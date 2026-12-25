@@ -34,6 +34,7 @@ enum MainMenu {
         let menu = NSMenu(title: "文件")
         menu.add("新建文件", #selector(Window.newFile(_:)), "n", [.command, .option])
         menu.add("新建文件夹", #selector(Window.newFolder(_:)), "n", [.command, .shift])
+        menu.add("用所选项目新建文件夹", #selector(Window.newFolderWithSelection(_:)), "n", [.command, .control])
         menu.add("新建标签页", #selector(Window.newTab(_:)), "t")
         menu.add("新建窗口", #selector(AppDelegate.newWindow(_:)), "n")
         menu.addItem(.separator())
@@ -45,6 +46,7 @@ enum MainMenu {
         menu.add("制作副本", #selector(Window.duplicateSelection(_:)), "d")
         menu.add("在访达中显示", #selector(Window.revealInFinder(_:)), "r", [.command, .option])
         menu.addItem(.separator())
+        addDestinations(to: menu)
         menu.add("拷贝到另一栏", #selector(Window.copyToOtherPane(_:)), .f5, [])
         menu.add("移动到另一栏", #selector(Window.moveToOtherPane(_:)), .f6, [])
         menu.addItem(.separator())
@@ -99,6 +101,12 @@ enum MainMenu {
         menu.add("桌面", #selector(Window.goDesktop(_:)), "d", [.command, .shift])
         menu.add("下载", #selector(Window.goDownloads(_:)), "l", [.command, .option])
         menu.addItem(.separator())
+        let favorites = NSMenu(title: "收藏的文件夹")
+        favorites.delegate = FavoritesMenuDelegate.shared
+        menu.add("收藏的文件夹", nil).submenu = favorites
+        for number in 1...9 {
+            menu.addHidden(#selector(Window.goToFavorite(_:)), "\(number)", [.command, .option]).tag = number - 1
+        }
         let recents = NSMenu(title: "最近访问的文件夹")
         recents.delegate = RecentsMenuDelegate.shared
         menu.add("最近访问的文件夹", nil).submenu = recents
@@ -121,6 +129,14 @@ enum MainMenu {
         return menu
     }
 
+    private static func addDestinations(to menu: NSMenu) {
+        for (title, delegate) in [("拷贝到", DestinationMenuDelegate.copy), ("移动到", DestinationMenuDelegate.move)] {
+            let destinations = NSMenu(title: title)
+            destinations.delegate = delegate
+            menu.add(title, nil).submenu = destinations
+        }
+    }
+
     /// The right-click menu of the file list.
     static func contextMenu(hasSelection: Bool) -> NSMenu {
         let menu = NSMenu()
@@ -132,7 +148,9 @@ enum MainMenu {
             menu.add("剪切", #selector(NSText.cut(_:)))
             menu.add("拷贝", #selector(NSText.copy(_:)))
             menu.add("粘贴", #selector(NSText.paste(_:)))
+            addDestinations(to: menu)
             menu.addItem(.separator())
+            menu.add("用所选项目新建文件夹", #selector(Window.newFolderWithSelection(_:)))
             menu.add("重命名", #selector(Window.renameSelection(_:)))
             menu.add("制作副本", #selector(Window.duplicateSelection(_:)))
             menu.add("拷贝路径", #selector(Window.copyPath(_:)))
@@ -148,6 +166,54 @@ enum MainMenu {
             menu.add("在访达中显示", #selector(Window.revealInFinder(_:)))
         }
         return menu
+    }
+}
+
+/// Favorite and recent folders to send the selection to.
+private final class DestinationMenuDelegate: NSObject, NSMenuDelegate {
+    static let copy = DestinationMenuDelegate(#selector(MainWindowController.copyToFolder(_:)))
+    static let move = DestinationMenuDelegate(#selector(MainWindowController.moveToFolder(_:)))
+    private let action: Selector
+
+    init(_ action: Selector) { self.action = action }
+
+    func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+                              action: UnsafeMutablePointer<Selector?>) -> Bool { false }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let store = AppDelegate.folders
+        let current = (NSApp.mainWindow?.windowController as? MainWindowController)?.activePane.folder.path
+        let recents = store.recents.filter { !store.isFavorite($0) }.prefix(8)
+        for group in [store.favorites, Array(recents)] {
+            let folders = group.filter { $0.path != current }
+            for url in folders {
+                let item = menu.add(url.displayName, action)
+                item.representedObject = url
+                item.image = url.icon(size: 16)
+                item.toolTip = url.path
+            }
+            if !folders.isEmpty { menu.addItem(.separator()) }
+        }
+        menu.add("其他文件夹…", action)
+    }
+}
+
+private final class FavoritesMenuDelegate: NSObject, NSMenuDelegate {
+    static let shared = FavoritesMenuDelegate()
+
+    // The hidden items in the menu above handle the shortcuts; these only show them.
+    func menuHasKeyEquivalent(_ menu: NSMenu, for event: NSEvent, target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+                              action: UnsafeMutablePointer<Selector?>) -> Bool { false }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for (index, url) in AppDelegate.folders.favorites.enumerated() {
+            let item = menu.add(url.displayName, #selector(MainWindowController.goToFavorite(_:)),
+                                index < 9 ? "\(index + 1)" : "", [.command, .option])
+            item.tag = index
+            item.image = url.icon(size: 16)
+        }
     }
 }
 

@@ -61,11 +61,11 @@ final class TabDropTests: XCTestCase {
     }
 }
 
-private final class Drag: NSObject, NSDraggingInfo {
+final class Drag: NSObject, NSDraggingInfo {
     let draggingPasteboard = NSPasteboard.withUniqueName()
     let draggingSourceOperationMask: NSDragOperation = [.copy, .move]
     var draggingDestinationWindow: NSWindow? { nil }
-    var draggingLocation: NSPoint { .zero }
+    var draggingLocation = NSPoint.zero
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
     var draggingSource: Any? { nil }

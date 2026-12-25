@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public enum FileNaming {
     public enum Problem: LocalizedError, Equatable {
@@ -36,6 +37,16 @@ public enum FileNaming {
         let ext = (name as NSString).pathExtension
         guard !isFolder, !ext.isEmpty else { return (name, "") }
         return ((name as NSString).deletingPathExtension, ext)
+    }
+
+    /// Typing "notes.md" over the selected part of "未命名.txt" means "notes.md", not "notes.md.txt".
+    public static func newFileName(_ typed: String) -> String {
+        let (stem, ext) = split(typed, isFolder: false)
+        let inner = (stem as NSString).pathExtension
+        guard ext == "txt", !inner.isEmpty else { return typed }
+        // Not every source file type is known to the system, but "v1.2" or "2024.计划" is no extension.
+        let looksLikeExtension = inner.range(of: "^[a-z][a-z0-9]{0,3}$", options: .regularExpression) != nil
+        return looksLikeExtension || UTType(filenameExtension: inner)?.isDeclared == true ? stem : typed
     }
 
     /// "a.txt", then "a 2.txt", "a 3.txt"…

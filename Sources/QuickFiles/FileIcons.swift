@@ -9,9 +9,9 @@ enum FileIcons {
         // "Always open with" gives a single file the icon of another app.
         guard let group = item.iconGroup,
               getxattr(item.url.path, "com.apple.LaunchServices.OpenWith", nil, 0, 0, XATTR_NOFOLLOW) < 0
-        else { return item.url.icon(size: 16) }
+        else { return item.url.icon(size: 20) }
         if let icon = shared[group] { return icon }
-        let icon = item.url.icon(size: 16)
+        let icon = item.url.icon(size: 20)
         shared[group] = icon
         return icon
     }
