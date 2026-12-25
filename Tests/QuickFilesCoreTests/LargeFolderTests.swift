@@ -75,7 +75,7 @@ final class LargeFolderTests: FolderTestCase {
 
     func testSimplifiedChineseSortsTheSameInEveryRegion() {
         let names = ["重庆", "阿", "中", "测试", "文件10", "文件9", "a", "A", "あ", "é", "1"].map { $0 as CFString }
-        let us = Locale(identifier: "zh-Hans_US"), fast = NameComparator(us)
+        let us = Locale(identifier: "zh-Hans_US"), fast = NameComparator(collationOrder: nil, languages: ["zh-Hans-US"])
         for a in names {
             for b in names {
                 let expected = (a as String).compare(
@@ -84,5 +84,15 @@ final class LargeFolderTests: FolderTestCase {
                 XCTAssertEqual(fast.compare(a, b), expected, "\(a) \(b)")
             }
         }
+    }
+
+    func testNamesFollowTheFirstLanguageOrTheChosenOrder() {
+        func sorted(_ order: String?, _ languages: [String]) -> [String] {
+            let names = NameComparator(collationOrder: order, languages: languages)
+            return ["icons", "目标", "阿"].sorted { names.compare($0 as CFString, $1 as CFString) == .orderedAscending }
+        }
+        XCTAssertEqual(sorted(nil, ["en-US", "zh-Hans-US"]), ["icons", "目标", "阿"])
+        XCTAssertEqual(sorted(nil, ["zh-Hans-US", "en-US"]), ["阿", "目标", "icons"])
+        XCTAssertEqual(sorted("zh-Hans", ["en-US"]), ["阿", "目标", "icons"])
     }
 }

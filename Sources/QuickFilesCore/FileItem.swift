@@ -136,11 +136,16 @@ public enum DirectoryLister {
 struct NameComparator {
     private let locale: CFLocale
 
-    init(_ current: Locale = .current) {
+    /// `Locale.current` would not do: it follows the languages the app is translated into, the system's order does not.
+    init(
+        collationOrder: String? = UserDefaults.standard.string(forKey: "AppleCollationOrder"),
+        languages: [String] = Locale.preferredLanguages
+    ) {
+        let order = collationOrder ?? languages.first ?? Locale.current.identifier
         // Comparing in zh-Hans_US and other unusual regions makes all threads contend for the locale, ten times slower.
         // Simplified Chinese sorts the same in every region.
-        let isSimplifiedChinese = current.identifier.hasPrefix("zh-Hans_") && !current.identifier.contains("@")
-        locale = (isSimplifiedChinese ? Locale(identifier: "zh-Hans_CN") : current) as CFLocale
+        let isSimplifiedChinese = order.hasPrefix("zh-Hans") && !order.contains("@")
+        locale = Locale(identifier: isSimplifiedChinese ? "zh-Hans_CN" : order) as CFLocale
     }
 
     func compare(_ a: CFString, _ b: CFString) -> ComparisonResult {
