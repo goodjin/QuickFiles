@@ -27,7 +27,10 @@ final class FileListViewController: NSViewController {
     private let settingsButton = NSButton(title: "打开隐私设置…", target: nil, action: nil)
 
     private(set) var folder = FileManager.default.homeDirectoryForCurrentUser
-    private(set) var items: [FileItem] = []
+    private(set) var items: [FileItem] = [] {
+        // Freeing a very large list takes long enough to drop frames.
+        didSet { DispatchQueue.global(qos: .utility).async { [oldValue] in _ = oldValue } }
+    }
     private(set) var isLoading = false
     /// Set before the view loads to start with another order.
     var sortOrder = SortOrder()
@@ -49,6 +52,12 @@ final class FileListViewController: NSViewController {
 
     /// Narrower lists drop these columns one by one so that names stay readable and nothing is cut off.
     private static let widthsNeeded: [String: CGFloat] = ["kind": 540, "size": 370, "modified": 290]
+
+    private static let sizeFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter
+    }()
 
     override func loadView() {
         for (id, title, width, minimum) in [
@@ -210,7 +219,7 @@ final class FileListViewController: NSViewController {
 
     private func reload(selecting names: Set<String>, scroll: Bool) {
         table.reloadData()
-        let rows = IndexSet(items.indices.filter { names.contains(items[$0].name) })
+        let rows = names.isEmpty ? IndexSet() : IndexSet(items.indices.filter { names.contains(items[$0].name) })
         table.selectRowIndexes(rows, byExtendingSelection: false)
         if scroll { table.scrollRowToVisible(rows.first ?? 0) }
         onSelectionChange()
@@ -391,7 +400,7 @@ extension FileListViewController: NSTableViewDataSource, NSTableViewDelegate {
             ?? makeDetailCell(identifier, alignment: column.identifier.rawValue == "size" ? .right : .left)
         switch column.identifier.rawValue {
         case "modified": cell.textField?.stringValue = item.modified.map(dateText.string) ?? "—"
-        case "size": cell.textField?.stringValue = item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
+        case "size": cell.textField?.stringValue = item.size.map { Self.sizeFormatter.string(fromByteCount: $0) } ?? "—"
         default: cell.textField?.stringValue = item.kind
         }
         return cell

@@ -1,7 +1,10 @@
 import Foundation
 
 public struct FileItem: Equatable {
-    public let url: URL
+    /// Built on demand: a URL for every file would slow down opening and leaving large folders.
+    public var url: URL { exactURL ?? folder.appendingPathComponent(name, isDirectory: isFolder) }
+    private let folder: URL
+    private let exactURL: URL?
     public let name: String
     /// True for folders the user can browse into. Packages such as `.app` count as files.
     public let isFolder: Bool
@@ -20,7 +23,8 @@ public struct FileItem: Equatable {
     /// `listedURL` is the same item as returned by a directory listing, which already carries its details.
     init(url: URL, listedAs listedURL: URL) {
         let values = try? listedURL.resourceValues(forKeys: Self.resourceKeys)
-        self.url = url
+        folder = url
+        exactURL = url
         name = url.lastPathComponent
         if values?.isSymbolicLink == true {
             isFolder = FileSystem.isBrowsableFolder(url.resolvingSymlinksInPath())
@@ -31,6 +35,22 @@ public struct FileItem: Equatable {
         size = values?.isDirectory == true ? nil : values?.fileSize.map(Int64.init)
         modified = values?.contentModificationDate
         kind = values?.localizedTypeDescription ?? ""
+    }
+
+    init(folder: URL, name: String, isFolder: Bool, isHidden: Bool, size: Int64?, modified: Date?, kind: String) {
+        self.folder = folder
+        exactURL = nil
+        self.name = name
+        self.isFolder = isFolder
+        self.isHidden = isHidden
+        self.size = size
+        self.modified = modified
+        self.kind = kind
+    }
+
+    public static func == (a: FileItem, b: FileItem) -> Bool {
+        a.name == b.name && a.url == b.url && a.isFolder == b.isFolder && a.isHidden == b.isHidden
+            && a.size == b.size && a.modified == b.modified && a.kind == b.kind
     }
 }
 
@@ -50,9 +70,10 @@ public struct SortOrder: Codable, Equatable {
 
 public enum DirectoryLister {
     public static func items(in folder: URL, showHidden: Bool) throws -> [FileItem] {
+        if let items = BulkListing.items(in: folder, showHidden: showHidden) { return items }
         // Resolve links so that /tmp and other linked folders list their target's contents,
         // then rebuild each URL on the path the user asked for.
-        try FileManager.default
+        return try FileManager.default
             .contentsOfDirectory(
                 at: folder.resolvingSymlinksInPath(),
                 includingPropertiesForKeys: Array(FileItem.resourceKeys)
@@ -66,23 +87,73 @@ public enum DirectoryLister {
 
     /// Folders always come first; ties fall back to the name.
     public static func sorted(_ items: [FileItem], by order: SortOrder) -> [FileItem] {
-        items.sorted { a, b in
+        let keys = items.indices.map { SortableItem(items[$0], index: $0, key: order.key) }
+        let names = NameComparator()
+        return keys.sortedInParallel { a, b in
             if a.isFolder != b.isFolder { return a.isFolder }
-            let result = compare(a, b, key: order.key)
-            if result == .orderedSame {
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
+            let result = a.compare(b, key: order.key, names)
+            if result == .orderedSame { return names.compare(a.name, b.name) == .orderedAscending }
             return (result == .orderedAscending) == order.ascending
-        }
+        }.map { items[$0.index] }
     }
 
-    private static func compare(_ a: FileItem, _ b: FileItem, key: SortKey) -> ComparisonResult {
-        switch key {
-        case .name: return a.name.localizedStandardCompare(b.name)
-        case .modified: return (a.modified ?? .distantPast).compare(b.modified ?? .distantPast)
-        case .size: return NSNumber(value: a.size ?? -1).compare(NSNumber(value: b.size ?? -1))
-        case .kind: return a.kind.localizedStandardCompare(b.kind)
+    /// Only what sorting needs. Comparing a Swift string would convert it again every time.
+    private struct SortableItem {
+        let index: Int
+        let isFolder: Bool
+        let name: CFString
+        var number = 0.0
+        var kind = "" as CFString
+
+        init(_ item: FileItem, index: Int, key: SortKey) {
+            self.index = index
+            isFolder = item.isFolder
+            name = Self.copy(item.name)
+            switch key {
+            case .name: break
+            case .modified: number = (item.modified ?? .distantPast).timeIntervalSinceReferenceDate
+            case .size: number = Double(item.size ?? -1)
+            case .kind: kind = Self.copy(item.kind)
+            }
         }
+
+        private static func copy(_ string: String) -> CFString {
+            CFStringCreateMutableCopy(nil, 0, string as CFString)
+        }
+
+        func compare(_ other: SortableItem, key: SortKey, _ names: NameComparator) -> ComparisonResult {
+            switch key {
+            case .name: return names.compare(name, other.name)
+            case .modified, .size:
+                return number == other.number ? .orderedSame : number < other.number ? .orderedAscending : .orderedDescending
+            case .kind: return names.compare(kind, other.kind)
+            }
+        }
+    }
+}
+
+/// Orders like `localizedStandardCompare`, which looks up the locale behind a lock on every call and so does not run in parallel.
+struct NameComparator {
+    private let locale: CFLocale
+
+    /// `Locale.current` would not do: it follows the languages the app is translated into, the system's order does not.
+    init(
+        collationOrder: String? = UserDefaults.standard.string(forKey: "AppleCollationOrder"),
+        languages: [String] = Locale.preferredLanguages
+    ) {
+        let order = collationOrder ?? languages.first ?? Locale.current.identifier
+        // Comparing in zh-Hans_US and other unusual regions makes all threads contend for the locale, ten times slower.
+        // Simplified Chinese sorts the same in every region.
+        let isSimplifiedChinese = order.hasPrefix("zh-Hans") && !order.contains("@")
+        locale = Locale(identifier: isSimplifiedChinese ? "zh-Hans_CN" : order) as CFLocale
+    }
+
+    func compare(_ a: CFString, _ b: CFString) -> ComparisonResult {
+        let options: CFStringCompareFlags = [
+            .compareCaseInsensitive, .compareNumerically, .compareLocalized, .compareWidthInsensitive, .compareForcedOrdering,
+        ]
+        let range = CFRange(location: 0, length: CFStringGetLength(a))
+        return ComparisonResult(rawValue: CFStringCompareWithOptionsAndLocale(a, b, range, options, locale).rawValue)!
     }
 }
 
