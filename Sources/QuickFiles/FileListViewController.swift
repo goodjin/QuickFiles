@@ -14,7 +14,8 @@ final class FileListViewController: NSViewController {
     var onQuickLook: () -> Void = {}
     var onSelectionChange: () -> Void = {}
     var onSort: () -> Void = {}
-    var onRename: (FileItem, String) -> Void = { _, _ in }
+    /// `next` is the file to rename after this one, when Tab was pressed.
+    var onRename: (FileItem, String, _ next: FileItem?) -> Void = { _, _, _ in }
     var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
     /// False while the list still shows the folder just left.
     var acceptsDrops: () -> Bool = { true }
@@ -35,6 +36,11 @@ final class FileListViewController: NSViewController {
     private var privacyPane = ""
     private var editingRow: Int?
     private var renameWasCancelled = false
+    private var isNamingNew = false
+    /// The user typed the end of the name themselves, so an extension there is meant.
+    private var hasTypedExtension = false
+    /// What the field held while the suggested extension was untouched, which undo can bring back.
+    private var namesBeforeExtension: Set<String> = []
     private var pendingItems: [FileItem]?
     private var lastTyped: TimeInterval = 0
     private var fittedWidth: CGFloat = 0
@@ -109,6 +115,9 @@ final class FileListViewController: NSViewController {
         clipboardObserver = NotificationCenter.default.addObserver(
             forName: FileClipboard.didChange, object: nil, queue: .main
         ) { [weak self] _ in self?.refreshVisibleCells() }
+        for name in [NSNotification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            NotificationCenter.default.addObserver(self, selector: #selector(typingUndone), name: name, object: nil)
+        }
     }
 
     deinit { clipboardObserver.map(NotificationCenter.default.removeObserver) }
@@ -238,13 +247,17 @@ final class FileListViewController: NSViewController {
 
     // MARK: Renaming
 
-    func renameSelected() {
+    /// `isNew` means the item was just created and still has its default name.
+    func renameSelected(isNew: Bool = false) {
         guard table.selectedRowIndexes.count == 1, !isRenaming else { return }
         let row = table.selectedRow
         table.scrollRowToVisible(row)
         guard let field = nameField(row) else { return }
         editingRow = row
         renameWasCancelled = false
+        isNamingNew = isNew
+        hasTypedExtension = false
+        namesBeforeExtension = [items[row].name]
         field.isEditable = true
         // Labels are created with this off, which leaves typing without undo.
         field.cell?.allowsUndo = true
@@ -297,13 +310,34 @@ extension FileListViewController: NSTextFieldDelegate {
         return true
     }
 
+    func controlTextDidChange(_ notification: Notification) {
+        guard isNamingNew, let row = editingRow, let field = notification.object as? NSTextField,
+              let editor = field.currentEditor() else { return }
+        let typed = field.stringValue
+        if let undoManager = editor.undoManager, undoManager.isUndoing || undoManager.isRedoing { return }
+        let ext = "." + FileNaming.split(items[row].name, isFolder: items[row].isFolder).ext
+        // Typing before the suggested extension leaves the cursor in front of it.
+        let start = (typed as NSString).length - (ext as NSString).length
+        if !typed.hasSuffix(ext) || editor.selectedRange.location > start { hasTypedExtension = true }
+        if !hasTypedExtension { namesBeforeExtension.insert(typed) }
+    }
+
+    @objc private func typingUndone(_ notification: Notification) {
+        guard isNamingNew, let row = editingRow, let editor = nameField(row)?.currentEditor(),
+              notification.object as? UndoManager === editor.undoManager else { return }
+        hasTypedExtension = !namesBeforeExtension.contains(editor.string)
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let row = editingRow, let field = notification.object as? NSTextField else { return }
+        let isNew = isNamingNew
+        isNamingNew = false
         editingRow = nil
         field.isEditable = false
         let item = items[row]
         let typed = field.stringValue
-        let name = typed == item.name ? typed : FileNaming.singleLine(typed)
+        var name = typed == item.name ? typed : FileNaming.singleLine(typed)
+        if isNew, !item.isFolder, !hasTypedExtension { name = FileNaming.newFileName(name) }
         field.stringValue = item.name
         let newItems = pendingItems
         pendingItems = nil
@@ -313,11 +347,24 @@ extension FileListViewController: NSTextFieldDelegate {
         if movement == NSReturnTextMovement || movement == NSTabTextMovement || movement == NSBacktabTextMovement {
             DispatchQueue.main.async { [self] in view.window?.makeFirstResponder(table) }
         }
-        if !renameWasCancelled, !name.isEmpty, name != item.name { onRename(item, name) }
+        var next: FileItem?
+        if !renameWasCancelled, !isNew {
+            let step = movement == NSTabTextMovement ? 1 : movement == NSBacktabTextMovement ? -1 : 0
+            if step != 0, items.indices.contains(row + step) { next = items[row + step] }
+        }
+        let isChanged = !renameWasCancelled && !name.isEmpty && name != item.name
+        if isChanged { onRename(item, name, next) }
         if let newItems {
             DispatchQueue.main.async { [self] in
                 // The sort order may have changed while the name was being edited.
                 show(DirectoryLister.sorted(newItems, by: sortOrder), sortedBy: sortOrder, in: folder, selection: nil)
+            }
+        }
+        if let next, !isChanged {
+            DispatchQueue.main.async { [self] in
+                guard let row = items.firstIndex(where: { $0.url.path == next.url.path }) else { return }
+                table.selectRowIndexes([row], byExtendingSelection: false)
+                renameSelected()
             }
         }
     }

@@ -10,6 +10,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     var onOpen: (URL, _ inNewTab: Bool) -> Void = { _, _ in }
 
+    var onDrop: (_ sources: [URL], _ target: URL, TransferKind) -> Void = { _, _, _ in }
+    private var dropTarget: URL?
+
     private let table = NSTableView()
     private var rows: [Row] = []
     private var current: URL?
@@ -114,15 +117,28 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             cell.imageView?.symbolConfiguration = .init(pointSize: 14, weight: .regular)
             cell.imageView?.contentTintColor = .controlAccentColor
             cell.textField?.stringValue = url.displayName
-            cell.toolTip = url.path
+            cell.toolTip = url.path + (favoriteShortcut(row).map { "（\($0)）" } ?? "")
             return cell
         }
     }
 
-    // MARK: Adding favorites by dropping folders
+    /// The keys that open the favorite in `row`.
+    private func favoriteShortcut(_ row: Int) -> String? {
+        guard let (url, section) = folder(at: row), section == .favorite,
+              let index = AppDelegate.folders.favorites.firstIndex(where: { $0.path == url.path }), index < 9 else { return nil }
+        return "⌥⌘\(index + 1)"
+    }
+
+    // MARK: Dropping: files on a folder go into it, folders anywhere else become favorites
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        dropTarget = nil
+        if operation == .on, let (url, _) = folder(at: row) {
+            guard let kind = FileDrop.kind(of: info, into: url) else { return [] }
+            dropTarget = url
+            return kind.dragOperation
+        }
         guard FileClipboard.urls(on: info.draggingPasteboard).contains(where: FileSystem.isDirectory) else { return [] }
         tableView.setDropRow(-1, dropOperation: .on)
         return .link
@@ -130,6 +146,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
                    dropOperation: NSTableView.DropOperation) -> Bool {
+        if row >= 0 {
+            // The rows may have changed since the drop was validated.
+            guard let url = folder(at: row)?.url, url == dropTarget, let kind = FileDrop.kind(of: info, into: url) else { return false }
+            let sources = FileClipboard.urls(on: info.draggingPasteboard)
+            DispatchQueue.main.async { [self] in onDrop(sources, url, kind) }
+            return true
+        }
         FileClipboard.urls(on: info.draggingPasteboard)
             .filter(FileSystem.isDirectory)
             .forEach(AppDelegate.folders.addFavorite)

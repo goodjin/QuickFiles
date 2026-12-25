@@ -6,7 +6,7 @@ final class OperationRunnerTests: XCTestCase {
     private let runner = OperationRunner()
 
     private func perform(_ title: String, then done: @escaping () -> Void = {}) {
-        runner.perform(title, status: title, in: nil, work: { _ in
+        runner.perform(title, status: title, in: nil, work: { _, _ in
             let url = URL(fileURLWithPath: "/\(title)")
             return .single(.created(url), result: url)
         }, completion: { _ in done() })
@@ -42,5 +42,23 @@ final class OperationRunnerTests: XCTestCase {
         wait(for: [idle], timeout: 5)
         XCTAssertEqual(finished, ["撤销"])
         XCTAssertFalse(runner.isBusy)
+    }
+
+    func testCancellingReachesTheRunningAction() {
+        let started = expectation(description: "started"), idle = expectation(description: "idle")
+        let cancelled = DispatchSemaphore(value: 0)
+        var wasCancelled = false
+        runner.perform("新建", status: "新建", in: nil, work: { _, flag in
+            started.fulfill()
+            _ = cancelled.wait(timeout: .now() + 5)
+            wasCancelled = flag.isCancelled
+            return OperationResult()
+        })
+        wait(for: [started], timeout: 5)
+        runner.cancel()
+        cancelled.signal()
+        runner.whenIdle { idle.fulfill() }
+        wait(for: [idle], timeout: 5)
+        XCTAssertTrue(wasCancelled)
     }
 }

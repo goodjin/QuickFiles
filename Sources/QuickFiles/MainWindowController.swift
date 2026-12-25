@@ -66,6 +66,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             inNewTab ? pane.openTab(url) : pane.navigate(to: url)
             pane.focusList()
         }
+        sidebar.onDrop = { [weak self] sources, target, kind in
+            guard let self else { return }
+            OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self.window) { [weak self] result in
+                self?.activePane.reload(selecting: result.results)
+            }
+        }
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 180
         sidebarItem.maximumThickness = 320
@@ -204,15 +210,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     // MARK: File actions
 
-    @objc func newFile(_ sender: Any?) { create("未命名.txt", "新建文件") { try $0.createFile(named: $1, in: $2) } }
-    @objc func newFolder(_ sender: Any?) { create("未命名文件夹", "新建文件夹") { try $0.createFolder(named: $1, in: $2) } }
+    @objc func newFile(_ sender: Any?) { create("未命名.txt", "新建文件") { operations, name, folder, _ in try operations.createFile(named: name, in: folder) } }
+    @objc func newFolder(_ sender: Any?) { create("未命名文件夹", "新建文件夹") { operations, name, folder, _ in try operations.createFolder(named: name, in: folder) } }
+    @objc func newFolderWithSelection(_ sender: Any?) {
+        let items = selection.map(\.url)
+        create("未命名文件夹", "新建文件夹") { try $0.createFolder(named: $1, containing: items, in: $2, cancellation: $3) }
+    }
 
-    private func create(_ name: String, _ title: String, _ make: @escaping (FileOperations, String, URL) throws -> OperationResult) {
+    private func create(_ name: String, _ title: String,
+                        _ make: @escaping (FileOperations, String, URL, CancellationFlag) throws -> OperationResult) {
         let pane = activePane!, folder = pane.folder
         pane.focusList()
-        OperationRunner.shared.perform(title, status: "正在\(title)…", in: window, work: { try make($0, name, folder) }) { result in
+        OperationRunner.shared.perform(title, status: "正在\(title)…", in: window, work: { try make($0, name, folder, $1) }) { result in
             guard !result.results.isEmpty, pane.folder.path == folder.path else { return }
-            pane.reload(selecting: result.results, thenRename: true)
+            // A failure is about to be reported, which would interrupt the typing.
+            pane.reload(selecting: result.results, then: result.failures.isEmpty ? { $0.renameSelected(isNew: true) } : nil)
         }
     }
 
@@ -223,14 +235,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     @objc func moveToTrash(_ sender: Any?) {
         let items = selection, pane = activePane!
         let title = items.count == 1 ? "删除“\(items[0].name)”" : "删除 \(items.count) 项"
-        OperationRunner.shared.perform(title, status: "正在移到废纸篓…", in: window, work: {
-            $0.moveToTrash(items.map(\.url))
+        OperationRunner.shared.perform(title, status: "正在移到废纸篓…", in: window, work: { operations, _ in
+            operations.moveToTrash(items.map(\.url))
         }, completion: { _ in pane.reload() })
     }
 
     @objc func duplicateSelection(_ sender: Any?) { transfer(selection.map(\.url), to: activePane, .copy) }
     @objc func copyToOtherPane(_ sender: Any?) { otherPane.map { transfer(selection.map(\.url), to: $0, .copy) } }
     @objc func moveToOtherPane(_ sender: Any?) { otherPane.map { transfer(selection.map(\.url), to: $0, .move) } }
+
+    @objc func copyToFolder(_ sender: NSMenuItem) { send(.copy, to: sender.representedObject as? URL) }
+    @objc func moveToFolder(_ sender: NSMenuItem) { send(.move, to: sender.representedObject as? URL) }
+
+    /// Sends the selection to a folder without going there. Without a folder, asks for one.
+    private func send(_ kind: TransferKind, to folder: URL?) {
+        let sources = selection.map(\.url), pane = activePane!
+        let transfer = { [weak self] (target: URL) in
+            OperationRunner.shared.transfer(sources, into: target, kind: kind, in: self?.window) { pane.reload(selecting: $0.results) }
+        }
+        if let folder { return transfer(folder) }
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = pane.folder
+        panel.prompt = kind == .copy ? "拷贝到这里" : "移动到这里"
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let target = panel.url else { return }
+            // Let the sheet go away first, so a question about conflicts can open.
+            DispatchQueue.main.async { transfer(target) }
+        }
+    }
 
     private func transfer(_ sources: [URL], to pane: PaneViewController, _ kind: TransferKind,
                           completion: @escaping (OperationResult) -> Void = { _ in }) {
@@ -293,6 +329,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
 
     @objc func goToRepresentedFolder(_ sender: NSMenuItem) {
         if let url = sender.representedObject as? URL { reveal(url) }
+    }
+
+    @objc func goToFavorite(_ sender: NSMenuItem) {
+        let favorites = AppDelegate.folders.favorites
+        guard favorites.indices.contains(sender.tag) else { return }
+        activePane.navigate(to: favorites[sender.tag])
+        focusList()
     }
 
     private func goStandard(_ directory: FileManager.SearchPathDirectory) {
@@ -397,7 +440,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         switch action {
         // These share shortcuts with text editing, or would act on files behind an open text field.
         case #selector(moveToTrash(_:)), #selector(duplicateSelection(_:)), #selector(openSelection(_:)),
-             #selector(openInNewTab(_:)), #selector(copy(_:)), #selector(cut(_:)):
+             #selector(openInNewTab(_:)), #selector(copy(_:)), #selector(cut(_:)), #selector(newFolderWithSelection(_:)),
+             #selector(copyToFolder(_:)), #selector(moveToFolder(_:)):
             return hasSelection && !isEditingText
         case #selector(quickLook(_:)):
             return (hasSelection || isPreviewing) && !isEditingText
@@ -438,6 +482,7 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
             item.title = preview.isShowingSource == previewItem.isCollapsed ? "预览源码" : "预览渲染效果"
         case #selector(toggleFavorite(_:)):
             item.title = AppDelegate.folders.isFavorite(activePane.folder) ? "取消收藏当前文件夹" : "收藏当前文件夹"
+        case #selector(goToFavorite(_:)): return AppDelegate.folders.favorites.indices.contains(item.tag)
         default: break
         }
         return isAvailable(item.action)

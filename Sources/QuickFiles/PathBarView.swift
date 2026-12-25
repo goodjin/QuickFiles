@@ -122,6 +122,8 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         styleSegments()
         window?.makeFirstResponder(field)
         field.currentEditor()?.selectAll(nil)
+        // Before anything is typed, ↓ and ↩ go back to a recent folder.
+        show(recentFolders)
     }
 
     @objc private func clickedSegment() {
@@ -159,7 +161,15 @@ final class PathBarView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private var recentFolders: [URL] {
+        Array(AppDelegate.folders.recents.filter { $0.path != folder.path }.prefix(8))
+    }
+
     private func suggestionSearch() -> () -> [URL] {
+        if PathJump.clean(field.stringValue).isEmpty {
+            let recents = recentFolders
+            return { recents }
+        }
         let text = field.stringValue, folder = folder, hidden = showHidden()
         let known = AppDelegate.folders.favorites + AppDelegate.folders.recents
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -194,7 +204,8 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     private func show(_ urls: [URL]) {
         // Emptying the field, or typing the full path of a file or an empty folder, is not a failed search.
         let isSearching = !PathJump.clean(field.stringValue).isEmpty && typedDestination == nil
-        urls.isEmpty && !isSearching ? panel.hide() : panel.show(urls, below: well)
+        let isUntouched = field.stringValue.isEmpty || field.stringValue == folder.path
+        urls.isEmpty && !isSearching ? panel.hide() : panel.show(urls, below: well, selectsFirst: !isUntouched)
     }
 
     private var typedDestination: PathJump.Destination? {
