@@ -67,7 +67,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
             pane.focusList()
         }
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.minimumThickness = 150
+        sidebarItem.minimumThickness = 180
         sidebarItem.maximumThickness = 320
         split.addSplitViewItem(sidebarItem)
         paneSplit.splitView.isVertical = true
@@ -87,6 +87,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
         window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
         window.initialFirstResponder = activePane.list.table
         sizePreview()
         dividePanes()

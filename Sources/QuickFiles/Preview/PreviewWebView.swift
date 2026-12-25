@@ -38,6 +38,8 @@ final class PreviewWebView: WKWebView, WKNavigationDelegate {
             return
         }
         page = address
+        // HTML files expect a page of their own; the app's own pages show the window's tinted background.
+        if responds(to: Selector(("_setDrawsBackground:"))) { setValue(format == .html, forKey: "drawsBackground") }
         if isGuarded { load(address) }
     }
 
